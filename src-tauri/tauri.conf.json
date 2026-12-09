@@ -1,0 +1,37 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "LocalDevBridge",
+  "version": "0.1.0",
+  "identifier": "com.localwebserver.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "LocalDevBridge",
+        "width": 920,
+        "height": 660,
+        "minWidth": 490,
+        "minHeight": 465,
+        "visible": false,
+        "backgroundColor": "#f7f7f5"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": {
+      "vendor/nginx/": "nginx/"
+    }
+  }
+}

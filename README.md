@@ -1,0 +1,89 @@
+# LocalDevBridge
+
+**简体中文** · [English](README.en.md)
+
+LocalDevBridge（本地联调桥）让后端开发者通过前端页面验证本机或局域网接口，前端仍可照常开发。工具内置 Nginx，导入前端构建好的 `dist` 后，会为页面提供本机访问地址，并按项目配置转发 API 请求。
+
+- **前端日常开发**：继续用 Vite 等开发服务器和原有地址，热更新流程不变。
+- **后端页面联调**：用 LocalDevBridge 打开已导入的 `dist`，API 请求经 Nginx 转发到后端。前端代码变更后需重新构建，再在站点菜单中选择 **更新 dist**。
+
+当前版本面向 **Windows x64**，已在 Windows 10 22H2 上验证。macOS 的 Nginx 资源、打包和运行尚待适配与验证。
+
+## 快速开始
+
+1. 从 [GitHub Releases](https://github.com/zjwxg/LocalDevBridge/releases) 下载 `LocalDevBridge_<版本>_x64-setup.exe` 并安装。安装包自带 Nginx。也可以[从源码构建](#从源码构建)。
+2. 拿到前端提供的构建产物后，点击 **导入 dist** 选择目录，或直接将目录拖入窗口，然后为站点命名。选择的文件夹根部必须有 `index.html`。
+3. 启动后端服务。在站点菜单打开 **配置 → 常用设置**，填写 **API 路径**和 **API 转发地址**，再点击 **保存并应用**。具体填写方式见 [API 转发](#api-转发)。
+4. 点击 **启动 Nginx**，从站点卡片打开访问地址，在浏览器里操作页面并验证接口。每个站点都有独立的 `.localhost` 地址，仅供运行本工具的电脑访问。
+5. 前端提供新的构建产物后，在站点菜单选择 **更新 dist**。更新会替换工具保存的文件副本，站点地址和配置保留。
+
+主窗口的服务按钮控制整个 Nginx 实例。站点卡片的 **启用 / 停用** 只影响该项目。关闭主窗口会将应用留在系统托盘，选择托盘菜单里的 **退出并停止 Nginx** 可结束服务。
+
+## 站点配置
+
+打开站点菜单中的 **配置**，可以单独修改本地端口、History 路由回退、API 转发和自定义 Nginx 片段。保存前可预览该站点生成的 `server` 配置；应用会先用 Nginx 校验配置，再保存并在服务运行时重载。
+
+- 使用 History 路由的单页应用可以开启 **History 路由回退**，让浏览器直接访问或刷新前端子页面时回退到 `index.html`。
+- **自定义片段**支持 `gzip`、`expires`、`client_max_body_size` 和部分 `add_header` 指令，例如 `add_header X-Preview "local";`。
+
+### API 转发
+
+前端请求应使用站点同源的相对 URL，例如 `fetch('/api/users')`。在站点配置里将 **API 路径**设为 `/api/`，再把后端地址填入 **API 转发地址**。API 请求路径必须以所配置的前缀开头，才能命中代理。
+
+后端和 LocalDevBridge 在同一台电脑时，填写后端实际监听的端口，例如 `http://127.0.0.1:3000`。后端在另一台电脑时，填写那台电脑的局域网 IP 和端口，例如 `http://192.168.1.116:9999`。后端需要监听局域网可达的地址，运行 LocalDevBridge 的电脑也需要能连通该端口。
+
+通过相对路径访问同源站点通常可以避免浏览器直接跨域请求后端。若构建产物把 API 写成 `http://...` 这样的完整地址，请求会绕过 Nginx 代理，可能遇到 CORS 限制。请改成相对路径并重新构建，再更新站点。前端日常开发服务器使用自己的地址和代理设置。这里的 Nginx 代理用于通过 LocalDevBridge 打开的构建产物。
+
+**API 转发地址**是否带路径或末尾 `/`，决定转发时如何处理 `/api/` 前缀。
+
+| API 转发地址 | 请求 `/api/users` 实际转发到 |
+| --- | --- |
+| `http://127.0.0.1:3000` | `http://127.0.0.1:3000/api/users` |
+| `http://192.168.1.116:9999` | `http://192.168.1.116:9999/api/users` |
+| `http://192.168.1.116:9999/` | `http://192.168.1.116:9999/users` |
+| `http://192.168.1.116:9999/v1/` | `http://192.168.1.116:9999/v1/users` |
+
+**API 路径**需要以 `/` 开头和结尾。**API 转发地址**留空时关闭代理。上游只接受 HTTP 或 HTTPS 地址，可以包含端口和路径，不能带用户名、密码、查询参数或片段。
+
+## 常见问题
+
+| 现象 | 检查方式 |
+| --- | --- |
+| 导入时提示找不到入口 | 选择直接包含 `index.html` 的目录。输出目录也可以叫 `build` 或 `out`。 |
+| 首页正常，刷新子页面后出现 404 | 检查站点是否开启 **History 路由回退**。如果 404 的是 JS 或 CSS 文件，检查前端打包时的资源基础路径。 |
+| 页面正常，但 API 返回 502 | 检查目标服务是否可达、端口是否正确。使用域名的上游在切换 VPN 或 DNS 后，可以重新保存该站点配置来刷新解析。 |
+| Nginx 提示端口被占用 | 在站点配置中换一个未占用的端口，并使用卡片更新后的访问地址。 |
+
+站点副本、配置和日志位于 `%LOCALAPPDATA%\com.localwebserver.desktop`。排查 Nginx 启动和代理错误时，可查看其中的 `logs\error.log`。
+
+## 从源码构建
+
+在 Windows x64 上准备 Node.js 22.12 或更高版本、Rust 的 `x86_64-pc-windows-msvc` 工具链、Microsoft C++ Build Tools、Windows SDK 和 Edge WebView2 Runtime。C++ Build Tools 需包含 **使用 C++ 的桌面开发** 工作负载。可参阅 [Tauri 的 Windows 环境说明](https://v2.tauri.app/start/prerequisites/#windows)。
+
+在 Visual Studio 开发者 PowerShell 中，进入仓库根目录后运行以下命令。
+
+```powershell
+npm.cmd ci
+.\scripts\prepare-windows.ps1
+npm.cmd run tauri -- dev
+```
+
+准备脚本会下载并校验 Nginx 压缩包、准备 HTTPS 转发用的 CA 证书，并生成应用图标。脚本通过 Windows SDK 的 `mt.exe` 写入 UTF-8 应用清单。如果找不到 `mt.exe`，可以用 `-ManifestTool` 指定其路径。
+
+完成依赖安装和资源准备后，运行打包命令。
+
+```powershell
+npm.cmd run tauri -- build
+```
+
+默认的 NSIS 安装包输出到 `src-tauri/target/release/bundle/nsis/`。发布时可以将其中的 `*-setup.exe` 上传到 GitHub Release。
+
+## 项目结构
+
+- [`src/`](src/) 包含 TypeScript 界面和样式，由 Vite 构建。
+- [`src-tauri/src/`](src-tauri/src/) 包含 Tauri 桌面入口、站点数据管理、Nginx 配置生成和进程控制。
+- [`scripts/prepare-windows.ps1`](scripts/prepare-windows.ps1) 准备 Windows 打包资源。
+
+## 许可证
+
+本项目目前尚未声明源码许可证。随包 Nginx 及其依赖的许可证位于安装目录的 `nginx/licenses/`。

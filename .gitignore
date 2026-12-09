@@ -1,0 +1,8 @@
+/.tooling/
+/node_modules/
+/dist/
+/release/
+/src-tauri/gen/schemas/
+/src-tauri/target/
+/src-tauri/vendor/
+/src-tauri/icons/

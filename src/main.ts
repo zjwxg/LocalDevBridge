@@ -1,0 +1,669 @@
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
+import { open } from '@tauri-apps/plugin-dialog'
+import './style.css'
+
+interface Settings {
+  port: number
+  history: boolean
+  apiPath: string
+  apiTarget: string
+  snippet: string
+}
+
+interface Site {
+  id: string
+  name: string
+  enabled: boolean
+  settings: Settings
+}
+
+interface Snapshot {
+  running: boolean
+  sites: Site[]
+  missing: string[]
+  accessible: string[]
+}
+
+interface Folder {
+  directory: string
+  port: number | null
+  site?: Site
+}
+
+const app = document.querySelector<HTMLDivElement>('#app')!
+app.innerHTML = `
+  <header class="toolbar">
+    <div class="identity">
+      <span class="app-mark" aria-hidden="true"><i></i><i></i></span>
+      <div><strong>LocalDevBridge</strong><span>本地联调桥</span></div>
+    </div>
+    <button class="button primary" id="add"><span class="plus" aria-hidden="true">+</span> 导入 dist</button>
+  </header>
+  <main>
+    <section class="service" aria-label="Nginx 服务">
+      <div class="service-info">
+        <span class="signal" id="signal" aria-hidden="true"></span>
+        <div><strong id="service-status">正在读取状态…</strong><span id="service-description"></span></div>
+      </div>
+      <button class="button secondary" id="service-action" disabled>启动 Nginx</button>
+    </section>
+    <section class="library" aria-labelledby="library-heading">
+      <div class="section-header">
+        <h1 id="library-heading">站点</h1><span id="site-count"></span>
+      </div>
+      <div id="sites" aria-busy="true"></div>
+    </section>
+  </main>
+  <div class="drag-overlay" id="drag-overlay" hidden aria-hidden="true"><div><span class="drop-icon">↓</span><strong>松开以导入 dist</strong><span>请选择已打包的文件夹</span></div></div>
+  <div class="notifications" id="notifications" aria-live="polite"></div>
+  <dialog id="modal" aria-labelledby="modal-title"></dialog>
+`
+
+const list = document.querySelector<HTMLDivElement>('#sites')!
+const add = document.querySelector<HTMLButtonElement>('#add')!
+const serviceAction = document.querySelector<HTMLButtonElement>('#service-action')!
+const serviceStatus = document.querySelector<HTMLElement>('#service-status')!
+const serviceDescription = document.querySelector<HTMLElement>('#service-description')!
+const signal = document.querySelector<HTMLElement>('#signal')!
+const siteCount = document.querySelector<HTMLElement>('#site-count')!
+const notifications = document.querySelector<HTMLDivElement>('#notifications')!
+const dragOverlay = document.querySelector<HTMLDivElement>('#drag-overlay')!
+const dialog = document.querySelector<HTMLDialogElement>('#modal')!
+
+let data: Snapshot | undefined
+let dataError = ''
+let busy = ''
+let trayBusy = false
+let restoringFocus: HTMLElement | null = null
+let requestClose = () => dialog.close()
+let dropForDialog: ((directory: string) => void) | undefined
+
+function escapeHtml(value: string) {
+  return value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!))
+}
+
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function address(id: string, port: number) {
+  return `http://site-${id.replace(/-/g, '')}.localhost:${port}/`
+}
+
+function render() {
+  const running = data?.running ?? false
+  const active = data?.sites.filter(site => site.enabled && !data?.missing.includes(site.id)).length ?? 0
+  signal.dataset.state = busy.startsWith('service') || trayBusy ? 'busy' : running ? 'running' : 'stopped'
+  serviceStatus.textContent = busy === 'service-start'
+    ? '正在启动 Nginx…' : busy === 'service-stop'
+      ? '正在停止 Nginx…' : trayBusy
+        ? '正在切换 Nginx…' : data
+          ? running ? 'Nginx 运行中' : 'Nginx 已停止'
+          : dataError ? '读取状态失败' : '正在读取状态…'
+  serviceDescription.textContent = data
+    ? running ? `${data.accessible.length} 个站点可访问` : `${active} 个站点将在启动后恢复`
+    : ''
+  add.disabled = !data || Boolean(busy) || trayBusy
+  serviceAction.disabled = !data || Boolean(busy) || trayBusy
+  serviceAction.textContent = running ? '停止 Nginx' : '启动 Nginx'
+  siteCount.textContent = data?.sites.length ? `${data.sites.length} 个` : ''
+  list.setAttribute('aria-busy', String(!data && !dataError))
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.focus : undefined
+
+  if (data?.sites.length) {
+    list.innerHTML = `<ul class="site-list">${data.sites.map(site => {
+      const missing = data!.missing.includes(site.id)
+      const accessible = data!.accessible.includes(site.id)
+      const status = missing ? '产物缺失' : accessible ? '可访问' : site.enabled ? running ? '待应用' : '等待 Nginx 启动' : '已停用'
+      const mode = accessible ? 'online' : missing || site.enabled ? 'waiting' : 'offline'
+      const disabled = busy || trayBusy ? 'disabled' : ''
+      return `
+        <li class="site" data-id="${site.id}">
+          <div class="site-info">
+            <div class="site-title"><strong>${escapeHtml(site.name)}</strong><span class="status ${mode}"><i></i>${status}</span></div>
+            <div class="site-address"><code>${address(site.id, site.settings.port)}</code><button class="copy" data-action="copy" data-focus="${site.id}-copy" aria-label="复制访问地址">复制</button></div>
+          </div>
+          <div class="site-actions">
+            ${accessible ? `<button class="button open-site" data-action="open" data-focus="${site.id}-open" ${disabled}>打开 <span aria-hidden="true">↗</span></button>` : ''}
+            <button class="button row-toggle" data-action="toggle" data-focus="${site.id}-toggle" ${disabled}>${site.enabled ? '停用' : '启用'}</button>
+            <details class="more">
+              <summary data-focus="${site.id}-more" aria-label="${escapeHtml(site.name)}的更多操作"><span aria-hidden="true">···</span></summary>
+              <div class="menu">
+                <button class="narrow-toggle" data-action="toggle" ${disabled}>${site.enabled ? '停用' : '启用'}</button>
+                <button data-action="settings" ${disabled}>配置</button>
+                <button data-action="update" ${disabled}>更新 dist</button>
+                <button class="danger-text" data-action="delete" ${disabled}>删除站点</button>
+              </div>
+            </details>
+          </div>
+        </li>`
+    }).join('')}</ul>`
+  } else if (data) {
+    list.innerHTML = `<div class="empty">
+      <div class="empty-icon" aria-hidden="true"><span>↓</span></div>
+      <h2>拖入 dist 文件夹</h2>
+      <p>为打包好的前端项目分配一个固定本地地址。</p>
+      <button class="button secondary" data-action="choose" data-focus="choose" ${busy || trayBusy ? 'disabled' : ''}>选择文件夹</button>
+    </div>`
+  } else if (dataError) {
+    list.innerHTML = `<div class="empty"><h2>暂时无法打开站点列表</h2><p>${escapeHtml(dataError)}</p><button class="button secondary" data-action="refresh">重试</button></div>`
+  }
+  if (focused) list.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`)?.focus()
+}
+
+function notice(message: string, failure = false) {
+  const toast = document.createElement('div')
+  toast.className = `toast${failure ? ' failure' : ''}`
+  const text = document.createElement('span')
+  text.textContent = message
+  const close = document.createElement('button')
+  close.textContent = '×'
+  close.setAttribute('aria-label', '关闭提示')
+  close.addEventListener('click', () => toast.remove())
+  toast.append(text, close)
+  notifications.append(toast)
+  if (!failure) setTimeout(() => toast.remove(), 4300)
+}
+
+async function refresh() {
+  try {
+    const state = await invoke<Snapshot>('snapshot')
+    if (!dataError && JSON.stringify(data) === JSON.stringify(state)) return
+    data = state
+    dataError = ''
+  } catch (error) {
+    dataError = errorText(error)
+  }
+  render()
+}
+
+function showDialog(variant: string, html: string, dismiss?: () => void) {
+  if (!dialog.open) {
+    restoringFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  }
+  dialog.className = variant
+  dialog.innerHTML = html
+  requestClose = dismiss ?? (() => dialog.close())
+  dropForDialog = undefined
+  if (!dialog.open) dialog.showModal()
+  dialog.querySelector<HTMLButtonElement>('[data-close]')?.addEventListener('click', () => requestClose())
+  dialog.querySelector<HTMLElement>('[data-auto-focus]')?.focus()
+}
+
+function dialogHeader(title: string, subheading = '') {
+  return `<div class="dialog-header"><div><h2 id="modal-title">${escapeHtml(title)}</h2>
+    ${subheading ? `<p>${escapeHtml(subheading)}</p>` : ''}</div><button class="icon-button" aria-label="关闭" type="button" data-close>×</button></div>`
+}
+
+function dialogError(message: string) {
+  const element = dialog.querySelector<HTMLElement>('[data-error]')
+  if (!element) return
+  element.textContent = message
+  element.hidden = !message
+}
+
+function dialogBusy(value: boolean) {
+  dialog.setAttribute('aria-busy', String(value))
+  dialog.querySelectorAll<HTMLButtonElement>('button').forEach(button => { button.disabled = value })
+}
+
+async function toggleService(next: boolean, inDialog = false) {
+  if (busy || trayBusy) return false
+  busy = next ? 'service-start' : 'service-stop'
+  render()
+  try {
+    data = await invoke<Snapshot>('set_service', { running: next })
+    return true
+  } catch (error) {
+    if (inDialog) dialogError(errorText(error))
+    else notice(errorText(error), true)
+    await refresh()
+    return false
+  } finally {
+    busy = ''
+    render()
+  }
+}
+
+async function pickFolder(site?: Site) {
+  try {
+    const directory = await open({ directory: true, multiple: false, title: site ? `选择 ${site.name} 的新 dist` : '选择 dist 文件夹' })
+    if (typeof directory === 'string') await confirmFolder(directory, site)
+  } catch (error) {
+    if (dialog.open) dialogError(errorText(error))
+    else notice(errorText(error), true)
+  }
+}
+
+async function confirmFolder(directory: string, site?: Site) {
+  if (busy || trayBusy) return
+  busy = 'inspect'
+  render()
+  try {
+    const port = await invoke<number | null>('inspect_folder', { directory, updating: Boolean(site) })
+    folderDialog({ directory, port, site })
+  } catch (error) {
+    if (dialog.open) {
+      dialogError(errorText(error))
+    } else {
+      showDialog('compact', `${dialogHeader('重新选择 dist', '检查目录后可以重试。')}
+        <div class="dialog-body"><p class="error" role="alert" data-error></p></div>
+        <div class="dialog-footer"><button class="button secondary" data-cancel>取消</button><button class="button primary" data-pick data-auto-focus>选择文件夹</button></div>`)
+      dialogError(errorText(error))
+      dialog.querySelector('[data-cancel]')?.addEventListener('click', () => dialog.close())
+      dialog.querySelector('[data-pick]')?.addEventListener('click', () => void pickFolder(site))
+    }
+  } finally {
+    busy = ''
+    render()
+  }
+}
+
+function folderDialog(folder: Folder) {
+  const { directory, site, port } = folder
+  const defaultName = directory.split(/[\\/]/).filter(Boolean).at(-1) ?? ''
+  showDialog('compact', `
+    ${dialogHeader(site ? `更新 ${site.name}` : '导入站点', site ? '更新将沿用原来的访问地址和配置。' : '确认项目名称和本地地址。')}
+    <form class="dialog-form">
+      <div class="dialog-body form-stack">
+        ${site ? '' : `<label>项目名称<input name="name" maxlength="80" value="${escapeHtml(defaultName === 'dist' ? '' : defaultName)}" placeholder="例如 商城前台" required data-auto-focus></label>`}
+        <div class="field-label">dist 文件夹<div class="folder-path"><code title="${escapeHtml(directory)}">${escapeHtml(directory)}</code><button type="button" class="button secondary" data-pick>重选</button></div></div>
+        <div class="field-label">${site ? '本地地址' : '本地端口'}<code class="address-preview">${site ? address(site.id, site.settings.port) : port}</code></div>
+        <p class="error" data-error role="alert" hidden></p>
+        <p class="processing" role="status" hidden><span class="spinner"></span> 正在复制并应用 dist…</p>
+      </div>
+      <div class="dialog-footer"><button type="button" class="button secondary" data-cancel>取消</button><button class="button primary" ${site ? 'data-auto-focus' : ''}>${site ? '更新 dist' : '导入'}</button></div>
+    </form>`, () => { if (!busy) dialog.close() })
+  dropForDialog = next => void confirmFolder(next, site)
+  dialog.querySelector('[data-pick]')?.addEventListener('click', () => void pickFolder(site))
+  dialog.querySelector('[data-cancel]')?.addEventListener('click', () => requestClose())
+  dialog.querySelector<HTMLFormElement>('form')!.addEventListener('submit', async event => {
+    event.preventDefault()
+    if (busy || trayBusy) return
+    busy = 'import'
+    const form = event.currentTarget as HTMLFormElement
+    const name = String(new FormData(form).get('name') ?? '').trim()
+    const processing = dialog.querySelector<HTMLElement>('.processing')!
+    processing.hidden = false
+    dialogError('')
+    dialogBusy(true)
+    render()
+    try {
+      if (site) {
+        data = await invoke<Snapshot>('update_site', { id: site.id, directory })
+        dialog.close()
+        notice(`已更新 ${site.name}`)
+      } else {
+        const result = await invoke<{ snapshot: Snapshot; id: string }>('import_site', { directory, name, port })
+        data = result.snapshot
+        const created = data.sites.find(item => item.id === result.id)!
+        importedDialog(created)
+      }
+    } catch (error) {
+      await refresh()
+      dialogError(errorText(error))
+    } finally {
+      busy = ''
+      processing.hidden = true
+      dialogBusy(false)
+      render()
+    }
+  })
+}
+
+function importedDialog(site: Site) {
+  const running = data?.running
+  showDialog('compact', `${dialogHeader('站点已导入', site.name)}
+    <div class="dialog-body form-stack"><code class="address-preview">${address(site.id, site.settings.port)}</code>
+    ${running ? '' : '<p class="hint">启动 Nginx 后，其他已启用的站点也会恢复。</p>'}
+    <p class="error" data-error role="alert" hidden></p></div>
+    <div class="dialog-footer"><button class="button secondary" data-cancel>稍后</button><button class="button primary" data-open data-auto-focus>${running ? '打开站点' : '启动 Nginx 并打开'}</button></div>`,
+  () => { if (!busy) dialog.close() })
+  dialog.querySelector('[data-cancel]')?.addEventListener('click', () => requestClose())
+  dialog.querySelector<HTMLButtonElement>('[data-open]')!.addEventListener('click', async event => {
+    const button = event.currentTarget as HTMLButtonElement
+    dialogError('')
+    dialogBusy(true)
+    try {
+      if (!data?.running) {
+        button.textContent = '正在启动…'
+        if (!await toggleService(true, true)) return
+      }
+      await invoke('open_site', { id: site.id })
+      dialog.close()
+    } catch (error) {
+      dialogError(errorText(error))
+    } finally {
+      button.textContent = data?.running ? '打开站点' : '重试启动并打开'
+      dialogBusy(false)
+    }
+  })
+}
+
+function deleteDialog(site: Site) {
+  showDialog('compact', `${dialogHeader(`删除 ${site.name}？`)}
+    <div class="dialog-body form-stack"><p class="hint">工具会移除站点配置和保存的 dist 副本。原始文件夹会保留。</p><p class="error" data-error role="alert" hidden></p></div>
+    <div class="dialog-footer"><button class="button secondary" data-cancel data-auto-focus>取消</button><button class="button danger" data-delete>删除站点</button></div>`,
+  () => { if (!busy) dialog.close() })
+  dialog.querySelector('[data-cancel]')?.addEventListener('click', () => requestClose())
+  dialog.querySelector('[data-delete]')?.addEventListener('click', async () => {
+    if (busy || trayBusy) return
+    busy = 'delete'
+    const next = data?.sites.findIndex(candidate => candidate.id === site.id) ?? 0
+    dialogBusy(true)
+    try {
+      data = await invoke<Snapshot>('delete_site', { id: site.id })
+      restoringFocus = null
+      dialog.close()
+      notice(`已删除 ${site.name}`)
+      const adjacent = data.sites[Math.min(next, data.sites.length - 1)]
+      setTimeout(() => (adjacent ? list.querySelector<HTMLElement>(`[data-focus="${adjacent.id}-more"]`) : add)?.focus(), 0)
+    } catch (error) {
+      await refresh()
+      dialogError(errorText(error))
+    } finally {
+      busy = ''
+      dialogBusy(false)
+      render()
+    }
+  })
+}
+
+function settingsDialog(site: Site) {
+  const original = site.settings
+  const originalText = JSON.stringify(original)
+  showDialog('drawer', `${dialogHeader(`${site.name} · 配置`)}
+    <div class="tabs" role="tablist" aria-label="配置视图">
+      <button type="button" role="tab" id="common-tab" aria-selected="true" aria-controls="common-panel" data-tab data-auto-focus>常用设置</button>
+      <button type="button" role="tab" id="raw-tab" aria-selected="false" aria-controls="raw-panel" data-tab tabindex="-1">Nginx 配置</button>
+    </div>
+    <form class="dialog-form">
+      <div class="dialog-body">
+        <div class="form-stack" role="tabpanel" id="common-panel" aria-labelledby="common-tab">
+          <label class="field-label">本地端口<input type="number" name="port" min="1024" max="65535" required value="${original.port}"><code class="address-preview" data-address>${address(site.id, original.port)}</code></label>
+          <label class="check-field"><span><strong>History 路由回退</strong><small>直接访问或刷新前端子页面时回退到 index.html。</small></span><input name="history" type="checkbox" ${original.history ? 'checked' : ''}></label>
+          <div class="form-stack proxy-fields">
+            <label>API 路径<input name="apiPath" value="${escapeHtml(original.apiPath)}" placeholder="/api/"></label>
+            <label>API 转发地址<input name="apiTarget" value="${escapeHtml(original.apiTarget)}" spellcheck="false" placeholder="http://127.0.0.1:3000"></label>
+            <p class="hint">转发地址留空时关闭 API 代理。地址以路径结尾时，用该路径替换匹配的前缀。</p>
+          </div>
+        </div>
+        <div class="form-stack" role="tabpanel" id="raw-panel" aria-labelledby="raw-tab" hidden>
+          <label>自定义片段<textarea name="snippet" rows="6" maxlength="8192" spellcheck="false" placeholder='add_header X-Preview "local";'>${escapeHtml(original.snippet)}</textarea></label>
+          <p class="hint">每行一条指令。支持 add_header、expires、gzip 和 client_max_body_size。</p>
+          <div class="field-label">完整配置预览<pre class="code-preview" data-preview tabindex="0"></pre></div>
+        </div>
+        <p class="error" data-error role="alert" hidden></p>
+        <p class="processing" role="status" hidden><span class="spinner"></span> 正在校验并保存配置…</p>
+      </div>
+      <div class="dialog-footer"><button type="button" class="button secondary" data-cancel>取消</button><button class="button primary" data-save>保存并应用</button></div>
+    </form>
+    <div class="discard" hidden><div><h3>放弃未保存的配置？</h3><p>当前修改尚未应用。</p><div class="discard-actions"><button class="button secondary" data-keep>继续编辑</button><button class="button danger" data-discard>放弃修改</button></div></div></div>`)
+
+  const form = dialog.querySelector<HTMLFormElement>('form')!
+  const tabs = Array.from(dialog.querySelectorAll<HTMLButtonElement>('[data-tab]'))
+  const preview = dialog.querySelector<HTMLPreElement>('[data-preview]')!
+  const snippet = form.elements.namedItem('snippet') as HTMLTextAreaElement
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let revision = 0
+  const settings = (): Settings => {
+    const fields = new FormData(form)
+    return {
+      port: Number(fields.get('port')),
+      history: fields.has('history'),
+      apiPath: String(fields.get('apiPath')),
+      apiTarget: String(fields.get('apiTarget')),
+      snippet: String(fields.get('snippet')),
+    }
+  }
+
+  const refreshPreview = () => {
+    clearTimeout(timer)
+    const token = ++revision
+    timer = setTimeout(async () => {
+      try {
+        const text = await invoke<string>('preview_site', { id: site.id, settings: settings() })
+        if (token !== revision || !dialog.contains(preview)) return
+        preview.replaceChildren(...text.trimEnd().split('\n').map(line => {
+          const span = document.createElement('span')
+          span.textContent = line || ' '
+          return span
+        }))
+      } catch (error) {
+        if (token === revision && dialog.contains(preview)) preview.textContent = errorText(error)
+      }
+    }, 160)
+  }
+
+  const selectTab = (selected: HTMLButtonElement) => {
+    tabs.forEach(tab => {
+      const active = tab === selected
+      tab.setAttribute('aria-selected', String(active))
+      tab.tabIndex = active ? 0 : -1
+      document.getElementById(tab.getAttribute('aria-controls')!)!.hidden = !active
+    })
+    selected.focus()
+    if (selected.id === 'raw-tab') refreshPreview()
+  }
+
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => selectTab(tab))
+    tab.addEventListener('keydown', event => {
+      const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs[1]
+        : ['ArrowLeft', 'ArrowRight'].includes(event.key) ? tabs.find(item => item !== tab) : undefined
+      if (next) {
+        event.preventDefault()
+        selectTab(next)
+      }
+    })
+  }
+
+  const discard = dialog.querySelector<HTMLDivElement>('.discard')!
+  const continueEditing = () => {
+    discard.hidden = true
+    form.inert = false
+    tabs.forEach(tab => { tab.inert = false })
+    dialog.querySelector<HTMLButtonElement>('[data-cancel]')?.focus()
+  }
+  requestClose = () => {
+    if (busy) return
+    if (!discard.hidden) return continueEditing()
+    if (JSON.stringify(settings()) === originalText) return dialog.close()
+    discard.hidden = false
+    form.inert = true
+    tabs.forEach(tab => { tab.inert = true })
+    dialog.querySelector<HTMLButtonElement>('[data-keep]')?.focus()
+  }
+  dialog.querySelector('[data-keep]')?.addEventListener('click', continueEditing)
+  dialog.querySelector('[data-discard]')?.addEventListener('click', () => dialog.close())
+  dialog.querySelector('[data-cancel]')?.addEventListener('click', () => requestClose())
+
+  form.addEventListener('input', () => {
+    const port = settings().port
+    form.querySelector('[data-address]')!.textContent = port >= 1024 && port <= 65535 ? address(site.id, port) : '—'
+    dialogError('')
+    if (tabs[1].getAttribute('aria-selected') === 'true') refreshPreview()
+  })
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    if (busy || trayBusy) return
+    const draft = settings()
+    if (!form.checkValidity()) {
+      selectTab(tabs[0])
+      form.reportValidity()
+      return
+    }
+    busy = 'settings'
+    dialogError('')
+    dialogBusy(true)
+    const processing = dialog.querySelector<HTMLElement>('.processing')!
+    processing.hidden = false
+    try {
+      data = await invoke<Snapshot>('save_site', { id: site.id, settings: draft })
+      dialog.close()
+      notice(data.running && site.enabled ? '配置已应用' : '配置已保存，站点启用后生效')
+    } catch (error) {
+      const message = errorText(error)
+      await refresh()
+      dialogError(message)
+      const line = /自定义片段第 (\d+) 行/.exec(message)
+      if (line) {
+        dialogBusy(false)
+        selectTab(tabs[1])
+        const lines = snippet.value.split('\n')
+        const index = Number(line[1]) - 1
+        const start = lines.slice(0, index).reduce((sum, text) => sum + text.length + 1, 0)
+        snippet.focus()
+        snippet.setSelectionRange(start, start + (lines[index]?.length ?? 0))
+      }
+    } finally {
+      busy = ''
+      processing.hidden = true
+      dialogBusy(false)
+      render()
+    }
+  })
+  form.noValidate = true
+}
+
+async function copyAddress(site: Site) {
+  const value = address(site.id, site.settings.port)
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value)
+      notice('已复制访问地址')
+      return
+    } catch {}
+  }
+  const text = document.createElement('textarea')
+  text.className = 'clipboard-fallback'
+  text.value = value
+  const active = document.activeElement
+  document.body.append(text)
+  text.select()
+  const copied = document.execCommand('copy')
+  text.remove()
+  if (active instanceof HTMLElement) active.focus()
+  if (copied) notice('已复制访问地址')
+  else notice(`复制失败。地址为 ${value}`, true)
+}
+
+list.addEventListener('click', async event => {
+  const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-action]')
+  if (!target || target.disabled) return
+  const { action } = target.dataset
+  const site = data?.sites.find(candidate => candidate.id === target.closest<HTMLElement>('.site')?.dataset.id)
+  const more = target.closest<HTMLDetailsElement>('details')
+  if (more) {
+    more.open = false
+    more.querySelector<HTMLElement>('summary')?.focus()
+  }
+  if (action === 'choose') return void pickFolder()
+  if (action === 'refresh') return void refresh()
+  if (!site) return
+  if (action === 'copy') return void copyAddress(site)
+  if (busy || trayBusy) return
+  if (action === 'settings') return settingsDialog(site)
+  if (action === 'delete') return deleteDialog(site)
+  if (action === 'update') {
+    showDialog('compact', `${dialogHeader(`更新 ${site.name}`, '拖入新的 dist 或从磁盘选择。')}
+      <div class="dialog-body form-stack"><code class="address-preview">${address(site.id, site.settings.port)}</code><p class="error" role="alert" data-error hidden></p></div>
+      <div class="dialog-footer"><button class="button secondary" data-cancel>取消</button><button class="button primary" data-pick data-auto-focus>选择文件夹</button></div>`)
+    dropForDialog = directory => void confirmFolder(directory, site)
+    dialog.querySelector('[data-cancel]')?.addEventListener('click', () => dialog.close())
+    dialog.querySelector('[data-pick]')?.addEventListener('click', () => void pickFolder(site))
+    return
+  }
+  try {
+    if (action === 'open') await invoke('open_site', { id: site.id })
+    if (action === 'toggle') {
+      target.disabled = true
+      busy = 'site-toggle'
+      target.textContent = site.enabled ? '正在停用…' : '正在启用…'
+      data = await invoke<Snapshot>('set_site_enabled', { id: site.id, enabled: !site.enabled })
+    }
+  } catch (error) {
+    notice(errorText(error), true)
+    await refresh()
+  } finally {
+    if (action === 'toggle') {
+      busy = ''
+      render()
+    }
+  }
+})
+
+document.addEventListener('click', event => {
+  document.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(menu => {
+    if (!menu.contains(event.target as Node)) menu.open = false
+  })
+})
+
+list.addEventListener('keydown', event => {
+  const target = event.target as HTMLElement
+  const menu = target.closest<HTMLDetailsElement>('details')
+  if (!menu) return
+  const summary = menu.querySelector<HTMLElement>('summary')!
+  if (event.key === 'Escape') {
+    menu.open = false
+    summary.focus()
+  }
+  if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+    event.preventDefault()
+    menu.open = true
+    const options = [...menu.querySelectorAll('button:not(:disabled)')].filter(button => (button as HTMLElement).offsetWidth) as HTMLButtonElement[]
+    const index = options.indexOf(target as HTMLButtonElement)
+    const next = event.key === 'Home' ? 0
+      : event.key === 'End' || (index < 0 && event.key === 'ArrowUp') ? options.length - 1
+        : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length
+    options[next]?.focus()
+  }
+})
+
+dialog.addEventListener('cancel', event => {
+  event.preventDefault()
+  requestClose()
+})
+
+dialog.addEventListener('close', () => {
+  dialog.setAttribute('aria-busy', 'false')
+  dropForDialog = undefined
+  const previous = restoringFocus
+  restoringFocus = null
+  if (!previous) return
+  if (previous.isConnected) previous.focus()
+  else if (previous.dataset.focus) {
+    (list.querySelector<HTMLElement>(`[data-focus="${CSS.escape(previous.dataset.focus)}"]`) ?? add).focus()
+  }
+})
+
+add.addEventListener('click', () => void pickFolder())
+serviceAction.addEventListener('click', () => void toggleService(!data?.running))
+render()
+void refresh()
+
+Promise.all([
+  getCurrentWebview().onDragDropEvent(event => {
+    const { payload } = event
+    if (payload.type === 'leave') dragOverlay.hidden = true
+    if (payload.type === 'enter' || payload.type === 'over') {
+      dragOverlay.hidden = Boolean(busy || trayBusy || (dialog.open && !dropForDialog))
+    }
+    if (payload.type === 'drop') {
+      dragOverlay.hidden = true
+      if (busy || trayBusy || (dialog.open && !dropForDialog)) return
+      if (payload.paths.length !== 1) return notice('一次请选择一个 dist 文件夹。', true)
+      if (dropForDialog) dropForDialog(payload.paths[0])
+      else void confirmFolder(payload.paths[0])
+    }
+  }),
+  listen('localwebserver-refresh', () => void refresh()),
+  listen<string>('localwebserver-error', event => notice(event.payload, true)),
+  listen<boolean>('localwebserver-busy', event => { trayBusy = event.payload; render() }),
+]).catch(error => notice(errorText(error), true))
+
+setInterval(() => {
+  if (!busy && !trayBusy && data?.running) void refresh()
+}, 4000)
