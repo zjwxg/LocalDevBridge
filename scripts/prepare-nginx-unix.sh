@@ -49,7 +49,6 @@ make -j"$(getconf _NPROCESSORS_ONLN)"
 make install
 chmod +x "$vendor/nginx"
 
-cp "$vendor/conf/mime.types" "$vendor/conf/mime.types"
 for license in LICENSE OpenSSL.LICENSE PCRE.LICENCE zlib.LICENSE; do
   if [ -f "$workdir/docs/$license" ]; then
     cp "$workdir/docs/$license" "$vendor/licenses/$license"

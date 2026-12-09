@@ -31,7 +31,18 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
       - run: npm ci
-      - run: .\scripts\prepare-windows.ps1
+      - name: Prepare Windows resources
+        shell: pwsh
+        run: |
+          $manifestTool = Get-Command mt.exe -CommandType Application -ErrorAction SilentlyContinue
+          if (!$manifestTool) {
+            $candidates = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter mt.exe -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } |
+              Sort-Object FullName -Descending
+            $manifestTool = $candidates | Select-Object -First 1
+          }
+          if (!$manifestTool) { throw 'Unable to find mt.exe from the Windows SDK.' }
+          .\scripts\prepare-windows.ps1 -ManifestTool $manifestTool.FullName
       - run: npm run tauri -- build --bundles nsis,msi
       - uses: softprops/action-gh-release@v2
         with:
