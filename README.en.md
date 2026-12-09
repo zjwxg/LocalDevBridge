@@ -7,13 +7,21 @@ LocalDevBridge lets backend developers test their APIs through the frontend in a
 - **Frontend development** continues on the existing development server, such as Vite, with hot reload.
 - **Backend integration testing** uses the imported build. To test frontend changes, rebuild the frontend and select **更新 dist** (Update dist) in the site menu.
 
-The current version targets **Windows x64** and has been verified on Windows 10 22H2. The Nginx bundle, packaging, and runtime still need adaptation and testing on macOS.
+`v0.1.0` provides installers for **Windows x64**, **macOS Apple Silicon (arm64)**, and **Linux x64**. Windows 10 22H2 has been verified at runtime. The macOS and Linux packages pass CI builds but have not yet been manually verified at runtime.
+
+| Platform | Recommended asset | Other assets |
+| --- | --- | --- |
+| Windows x64 | `LocalDevBridge_<version>_x64-setup.exe` | `LocalDevBridge_<version>_x64_en-US.msi`, `LocalDevBridge_<version>_x64-portable.zip` |
+| macOS Apple Silicon | `LocalDevBridge_<version>_aarch64.dmg` | — |
+| Linux x64 | `LocalDevBridge_<version>_amd64.deb` | `LocalDevBridge_<version>_amd64.AppImage` |
+
+Download all installers from [GitHub Releases](https://github.com/zjwxg/LocalDevBridge/releases). Each package includes the bundled Nginx for its platform.
 
 ## Quick Start
 
 The app's controls are labeled in Chinese. The steps below include the labels as they appear in the app.
 
-1. Download and install `LocalDevBridge_<version>_x64-setup.exe` from [GitHub Releases](https://github.com/zjwxg/LocalDevBridge/releases). The installer includes Nginx. You can also [build from source](#build-from-source).
+1. Download the installer for your platform from [GitHub Releases](https://github.com/zjwxg/LocalDevBridge/releases) and install it. The installer includes Nginx. You can also [build from source](#build-from-source).
 2. Select **导入 dist** (Import dist) or drag the build folder into the window, then name the site. The folder must contain `index.html` at its root.
 3. Start the backend. In the site menu, open **配置 → 常用设置** (Settings → General), fill in **API 路径** (API path) and **API 转发地址** (API upstream URL), then select **保存并应用** (Save and apply). See [API Proxy](#api-proxy) for examples.
 4. Select **启动 Nginx** (Start Nginx), then open the URL on the site card and test the API by using the page in your browser. Each site has its own `.localhost` URL, accessible only from the computer running LocalDevBridge.
@@ -56,11 +64,11 @@ Start and end the API path with `/`. Leave the API upstream URL blank to disable
 | The page loads, but API requests return 502 | Check that the upstream service is reachable and the port is correct. If the upstream uses a hostname, resave the site settings after changing VPN or DNS settings to refresh name resolution. |
 | Nginx reports that a port is in use | Choose a free port in the site settings, then use the updated URL on the site card. |
 
-Site copies, configuration, and logs are stored in `%LOCALAPPDATA%\com.localwebserver.desktop`. Check `logs\error.log` in that folder when troubleshooting Nginx startup or proxy errors.
+Site copies, configuration, and logs are stored in `com.localwebserver.desktop` under the application data directory: `%LOCALAPPDATA%\com.localwebserver.desktop` on Windows, `~/Library/Application Support/com.localwebserver.desktop` on macOS, and `~/.local/share/com.localwebserver.desktop` on Linux. Check `logs/error.log` in that folder when troubleshooting Nginx startup or proxy errors.
 
 ## Build from Source
 
-On Windows x64, install Node.js 22.12 or later, the Rust `x86_64-pc-windows-msvc` toolchain, Microsoft C++ Build Tools with the **Desktop development with C++** workload, the Windows SDK, and the Edge WebView2 Runtime. See [Tauri's Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows).
+Building from source requires Node.js 22.12 or later, the Rust toolchain for the target platform, and platform-specific system dependencies. Windows also needs Microsoft C++ Build Tools with the **Desktop development with C++** workload, the Windows SDK, and the Edge WebView2 Runtime. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). This section uses Windows x64 as an example.
 
 Open Developer PowerShell for Visual Studio and run these commands from the repository root.
 
@@ -78,13 +86,15 @@ Once the dependencies and resources are ready, build the installer.
 npm.cmd run tauri -- build
 ```
 
-By default, the NSIS installer is written to `src-tauri/target/release/bundle/nsis/`. To publish a release, upload the generated `*-setup.exe` to GitHub Releases.
+By default, the NSIS installer is written to `src-tauri/target/release/bundle/nsis/`. The [release workflow](.github/workflows/release.yml) automatically builds Windows, macOS, and Linux packages when a `v*` tag is pushed and uploads them to the matching GitHub Release.
 
 ## Project Structure
 
 - [`src/`](src/) contains the TypeScript UI and styles, built with Vite.
 - [`src-tauri/src/`](src-tauri/src/) contains the Tauri entry point, site data management, Nginx configuration generation, and process management.
 - [`scripts/prepare-windows.ps1`](scripts/prepare-windows.ps1) prepares the Windows packaging resources.
+- [`scripts/prepare-nginx-unix.sh`](scripts/prepare-nginx-unix.sh) prepares the macOS and Linux packaging resources.
+- [`.github/workflows/release.yml`](.github/workflows/release.yml) builds and publishes installers for all three platforms.
 
 ## License
 

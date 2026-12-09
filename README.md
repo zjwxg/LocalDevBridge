@@ -7,11 +7,19 @@ LocalDevBridge（本地联调桥）让后端开发者通过前端页面验证本
 - **前端日常开发**：继续用 Vite 等开发服务器和原有地址，热更新流程不变。
 - **后端页面联调**：用 LocalDevBridge 打开已导入的 `dist`，API 请求经 Nginx 转发到后端。前端代码变更后需重新构建，再在站点菜单中选择 **更新 dist**。
 
-当前版本面向 **Windows x64**，已在 Windows 10 22H2 上验证。macOS 的 Nginx 资源、打包和运行尚待适配与验证。
+`v0.1.0` 提供 **Windows x64**、**macOS Apple Silicon（arm64）** 和 **Linux x64** 安装包。Windows 10 22H2 已完成运行验证；macOS 与 Linux 已通过 CI 构建，但尚未进行人工运行验证。
+
+| 平台 | 推荐资产 | 其他资产 |
+| --- | --- | --- |
+| Windows x64 | `LocalDevBridge_<版本>_x64-setup.exe` | `LocalDevBridge_<版本>_x64_en-US.msi`、`LocalDevBridge_<版本>_x64-portable.zip` |
+| macOS Apple Silicon | `LocalDevBridge_<版本>_aarch64.dmg` | — |
+| Linux x64 | `LocalDevBridge_<版本>_amd64.deb` | `LocalDevBridge_<版本>_amd64.AppImage` |
+
+所有安装包均从 [GitHub Releases](https://github.com/zjwxg/LocalDevBridge/releases) 下载，并已内置对应平台的 Nginx。
 
 ## 快速开始
 
-1. 从 [GitHub Releases](https://github.com/zjwxg/LocalDevBridge/releases) 下载 `LocalDevBridge_<版本>_x64-setup.exe` 并安装。安装包自带 Nginx。也可以[从源码构建](#从源码构建)。
+1. 从 [GitHub Releases](https://github.com/zjwxg/LocalDevBridge/releases) 下载对应平台的安装包并安装。安装包自带 Nginx。也可以[从源码构建](#从源码构建)。
 2. 拿到前端提供的构建产物后，点击 **导入 dist** 选择目录，或直接将目录拖入窗口，然后为站点命名。选择的文件夹根部必须有 `index.html`。
 3. 启动后端服务。在站点菜单打开 **配置 → 常用设置**，填写 **API 路径**和 **API 转发地址**，再点击 **保存并应用**。具体填写方式见 [API 转发](#api-转发)。
 4. 点击 **启动 Nginx**，从站点卡片打开访问地址，在浏览器里操作页面并验证接口。每个站点都有独立的 `.localhost` 地址，仅供运行本工具的电脑访问。
@@ -54,11 +62,11 @@ LocalDevBridge（本地联调桥）让后端开发者通过前端页面验证本
 | 页面正常，但 API 返回 502 | 检查目标服务是否可达、端口是否正确。使用域名的上游在切换 VPN 或 DNS 后，可以重新保存该站点配置来刷新解析。 |
 | Nginx 提示端口被占用 | 在站点配置中换一个未占用的端口，并使用卡片更新后的访问地址。 |
 
-站点副本、配置和日志位于 `%LOCALAPPDATA%\com.localwebserver.desktop`。排查 Nginx 启动和代理错误时，可查看其中的 `logs\error.log`。
+站点副本、配置和日志位于应用数据目录下的 `com.localwebserver.desktop`：Windows 为 `%LOCALAPPDATA%\com.localwebserver.desktop`，macOS 为 `~/Library/Application Support/com.localwebserver.desktop`，Linux 为 `~/.local/share/com.localwebserver.desktop`。排查 Nginx 启动和代理错误时，可查看其中的 `logs/error.log`。
 
 ## 从源码构建
 
-在 Windows x64 上准备 Node.js 22.12 或更高版本、Rust 的 `x86_64-pc-windows-msvc` 工具链、Microsoft C++ Build Tools、Windows SDK 和 Edge WebView2 Runtime。C++ Build Tools 需包含 **使用 C++ 的桌面开发** 工作负载。可参阅 [Tauri 的 Windows 环境说明](https://v2.tauri.app/start/prerequisites/#windows)。
+从源码构建需要 Node.js 22.12 或更高版本，以及目标平台对应的 Rust 工具链和系统依赖。Windows 还需要 Microsoft C++ Build Tools（包含 **使用 C++ 的桌面开发** 工作负载）、Windows SDK 和 Edge WebView2 Runtime。可参阅 [Tauri  prerequisites](https://v2.tauri.app/start/prerequisites/)。本节以 Windows x64 为例。
 
 在 Visual Studio 开发者 PowerShell 中，进入仓库根目录后运行以下命令。
 
@@ -76,13 +84,15 @@ npm.cmd run tauri -- dev
 npm.cmd run tauri -- build
 ```
 
-默认的 NSIS 安装包输出到 `src-tauri/target/release/bundle/nsis/`。发布时可以将其中的 `*-setup.exe` 上传到 GitHub Release。
+默认的 NSIS 安装包输出到 `src-tauri/target/release/bundle/nsis/`。仓库的 [release workflow](.github/workflows/release.yml) 会在推送 `v*` tag 时自动构建 Windows、macOS 和 Linux 安装包，并上传到对应版本的 GitHub Release。
 
 ## 项目结构
 
 - [`src/`](src/) 包含 TypeScript 界面和样式，由 Vite 构建。
 - [`src-tauri/src/`](src-tauri/src/) 包含 Tauri 桌面入口、站点数据管理、Nginx 配置生成和进程控制。
 - [`scripts/prepare-windows.ps1`](scripts/prepare-windows.ps1) 准备 Windows 打包资源。
+- [`scripts/prepare-nginx-unix.sh`](scripts/prepare-nginx-unix.sh) 准备 macOS 和 Linux 打包资源。
+- [`.github/workflows/release.yml`](.github/workflows/release.yml) 构建并发布三个平台的安装包。
 
 ## 许可证
 
