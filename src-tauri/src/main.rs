@@ -84,6 +84,11 @@ async fn set_site_enabled(app: AppHandle, id: Uuid, enabled: bool) -> AppResult<
 }
 
 #[tauri::command]
+async fn rename_site_host(app: AppHandle, id: Uuid, local_host: String) -> AppResult<Snapshot> {
+    work(app, move |manager| manager.rename_host(id, local_host)).await
+}
+
+#[tauri::command]
 async fn delete_site(app: AppHandle, id: Uuid) -> AppResult<Snapshot> {
     work(app, move |manager| manager.delete(id)).await
 }
@@ -195,7 +200,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             snapshot, set_service, inspect_folder, import_site, update_site,
-            set_site_enabled, delete_site, preview_site, save_site, open_site
+            set_site_enabled, rename_site_host, delete_site, preview_site, save_site, open_site
         ])
         .run(tauri::generate_context!())
         .expect("cannot start LocalDevBridge");

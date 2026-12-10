@@ -79,7 +79,7 @@ impl Manager {
         self.server.stop()
     }
 
-    pub fn url(&mut self, id: Uuid) -> AppResult<String> {
+    pub fn url(&self, id: Uuid) -> AppResult<String> {
         if !self.server.running() {
             return Err("请先启动 Nginx。".into());
         }
@@ -88,7 +88,7 @@ impl Manager {
             return Err("站点尚不可访问。请确认已启用且 dist 已应用。".into());
         }
         let port = site.settings.port;
-        Ok(format!("http://{}:{port}/", config::site_host(site.id)))
+        Ok(format!("http://{}:{port}/", config::site_host(site)))
     }
 
     pub fn inspect(&self, directory: &Path) -> AppResult<u16> {
@@ -131,6 +131,7 @@ impl Manager {
         let site = Site {
             id,
             name: name.into(),
+            local_host: config::default_local_host(id),
             version,
             enabled: true,
             settings: Settings {
@@ -171,6 +172,17 @@ impl Manager {
             return Err("项目产物缺失，请先更新 dist。".into());
         }
         site.enabled = enabled;
+        self.commit(next, None)
+    }
+
+    pub fn rename_host(&mut self, id: Uuid, local_host: String) -> AppResult<Snapshot> {
+        let normalized = config::normalize_local_host(&local_host)?;
+        let mut next = self.registry.clone();
+        let site = find_mut(&mut next, id)?;
+        if normalized == config::normalize_local_host(&site.local_host).unwrap_or_else(|_| site.local_host.clone()) {
+            return Ok(self.snapshot());
+        }
+        site.local_host = normalized;
         self.commit(next, None)
     }
 
@@ -282,12 +294,21 @@ fn find_mut(registry: &mut Registry, id: Uuid) -> AppResult<&mut Site> {
 fn validate_keys(registry: &Registry) -> AppResult<()> {
     let mut ports = HashSet::new();
     let mut ids = HashSet::new();
+    let mut hosts = HashSet::new();
     for site in &registry.sites {
         if !ports.insert(site.settings.port) {
             return Err(format!("本地端口 {} 已分配给另一个项目。", site.settings.port));
         }
         if !ids.insert(site.id) {
             return Err("站点记录包含重复的项目编号。".into());
+        }
+        let host = config::site_host(site);
+        let prefix = host.strip_suffix(".localhost").unwrap_or_default();
+        if config::normalize_local_host(prefix).is_err() {
+            return Err(format!("项目 {} 的本地域名无效。", site.name));
+        }
+        if !hosts.insert(host.to_ascii_lowercase()) {
+            return Err(format!("本地域名 {} 已分配给另一个项目。", host));
         }
     }
     Ok(())

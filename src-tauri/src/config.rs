@@ -27,18 +27,94 @@ pub struct Settings {
 pub struct Site {
     pub id: Uuid,
     pub name: String,
+    #[serde(default)]
+    pub local_host: String,
     pub version: Uuid,
     pub enabled: bool,
     pub settings: Settings,
 }
 
+pub fn default_local_host(id: Uuid) -> String {
+    format!("site-{}", id.simple())
+}
+
+pub fn normalize_local_host(value: &str) -> AppResult<String> {
+    let mut value = value.trim().to_ascii_lowercase();
+    if let Some(prefix) = value.strip_suffix(".localhost") {
+        value = prefix.to_owned();
+    }
+    if value.starts_with('.') || value.ends_with('.') || value.contains("..") {
+        return Err("本地域名前缀只能包含字母、数字和连字符，并以字母或数字开头和结尾。".into());
+    }
+    let mut labels = value.split('.');
+    let host = labels.next().unwrap_or_default();
+    if labels.next().is_some() {
+        return Err("本地域名只能填写 .localhost 前面的部分。".into());
+    }
+    if host.is_empty()
+        || host.len() > 63
+        || !host.as_bytes()[0].is_ascii_alphanumeric()
+        || !host.as_bytes()[host.len() - 1].is_ascii_alphanumeric()
+        || !host.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err("本地域名前缀只能包含字母、数字和连字符，并以字母或数字开头和结尾。".into());
+    }
+    Ok(host.into())
+}
+
+pub fn site_host(site: &Site) -> String {
+    if site.local_host.trim().is_empty() {
+        format!("{}.localhost", default_local_host(site.id))
+    } else {
+        format!("{}.localhost", site.local_host.trim())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn site(local_host: &str) -> Site {
+        Site {
+            id: Uuid::nil(),
+            name: "Demo".into(),
+            local_host: local_host.into(),
+            version: Uuid::nil(),
+            enabled: true,
+            settings: Settings {
+                port: 18081,
+                history: false,
+                api_path: "/api/".into(),
+                api_target: String::new(),
+                snippet: String::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn normalizes_and_rejects_local_hosts() {
+        assert_eq!(normalize_local_host(" CRM.localhost ").unwrap(), "crm");
+        assert_eq!(normalize_local_host("my-crm").unwrap(), "my-crm");
+        assert!(normalize_local_host("-crm").is_err());
+        assert!(normalize_local_host("crm-").is_err());
+        assert!(normalize_local_host("crm.example").is_err());
+        assert!(normalize_local_host("crm_local").is_err());
+    }
+
+    #[test]
+    fn renders_custom_host_and_falls_back_to_default() {
+        let custom = site("crm");
+        assert_eq!(site_host(&custom), "crm.localhost");
+        let config = render_site(&custom, "/__probe", "token", None).unwrap();
+        assert!(config.contains("server_name crm.localhost;"));
+        let legacy = site("");
+        assert_eq!(site_host(&legacy), "site-00000000000000000000000000000000.localhost");
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Registry {
     pub sites: Vec<Site>,
-}
-
-pub fn site_host(id: Uuid) -> String {
-    format!("site-{}.localhost", id.simple())
 }
 
 pub struct Route {
@@ -85,7 +161,7 @@ fn render_site(site: &Site, probe_path: &str, signature: &str, resolution: Optio
         return Err("端口必须在 1024 到 65535 之间。".into());
     }
     let extra = snippet(&settings.snippet)?;
-    let host = site_host(site.id);
+    let host = site_host(site);
     let port = settings.port;
     let mut conf = format!(
         "server {{\n    listen 127.0.0.1:{port};\n    server_name {host};\n    if ($http_host != \"{host}:{port}\") {{ return 421; }}\n    root sites/{}/{};\n    index index.html;\n\n",
@@ -246,7 +322,7 @@ pub fn render(
         let token = format!("{revision}:{}", site.id);
         let resolution = Resolution { previous, next: &mut next, refresh: refresh == Some(site.id) };
         content.push_str(&render_site(site, probe_path, &token, Some(resolution))?);
-        routes.push(Route { port: site.settings.port, host: site_host(site.id), token });
+        routes.push(Route { port: site.settings.port, host: site_host(site), token });
     }
     content.push_str("}\n");
     Ok((content, routes, next))

@@ -15,6 +15,7 @@ interface Settings {
 interface Site {
   id: string
   name: string
+  localHost: string
   enabled: boolean
   settings: Settings
 }
@@ -88,8 +89,12 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
-function address(id: string, port: number) {
-  return `http://site-${id.replace(/-/g, '')}.localhost:${port}/`
+function host(site: Site) {
+  return `${site.localHost || `site-${site.id.replace(/-/g, '')}`}.localhost`
+}
+
+function address(site: Site, port = site.settings.port) {
+  return `http://${host(site)}:${port}/`
 }
 
 function render() {
@@ -123,7 +128,7 @@ function render() {
         <li class="site" data-id="${site.id}">
           <div class="site-info">
             <div class="site-title"><strong>${escapeHtml(site.name)}</strong><span class="status ${mode}"><i></i>${status}</span></div>
-            <div class="site-address"><code>${address(site.id, site.settings.port)}</code><button class="copy" data-action="copy" data-focus="${site.id}-copy" aria-label="复制访问地址">复制</button></div>
+            <div class="site-address"><code>${address(site)}</code><button class="copy" data-action="copy" data-focus="${site.id}-copy" aria-label="复制访问地址">复制</button></div>
           </div>
           <div class="site-actions">
             ${accessible ? `<button class="button open-site" data-action="open" data-focus="${site.id}-open" ${disabled}>打开 <span aria-hidden="true">↗</span></button>` : ''}
@@ -133,6 +138,7 @@ function render() {
               <div class="menu">
                 <button class="narrow-toggle" data-action="toggle" ${disabled}>${site.enabled ? '停用' : '启用'}</button>
                 <button data-action="settings" ${disabled}>配置</button>
+                <button data-action="host" ${disabled}>修改域名</button>
                 <button data-action="update" ${disabled}>更新 dist</button>
                 <button class="danger-text" data-action="delete" ${disabled}>删除站点</button>
               </div>
@@ -270,7 +276,7 @@ function folderDialog(folder: Folder) {
       <div class="dialog-body form-stack">
         ${site ? '' : `<label>项目名称<input name="name" maxlength="80" value="${escapeHtml(defaultName === 'dist' ? '' : defaultName)}" placeholder="例如 商城前台" required data-auto-focus></label>`}
         <div class="field-label">dist 文件夹<div class="folder-path"><code title="${escapeHtml(directory)}">${escapeHtml(directory)}</code><button type="button" class="button secondary" data-pick>重选</button></div></div>
-        <div class="field-label">${site ? '本地地址' : '本地端口'}<code class="address-preview">${site ? address(site.id, site.settings.port) : port}</code></div>
+        <div class="field-label">${site ? '本地地址' : '本地端口'}<code class="address-preview">${site ? address(site) : port}</code></div>
         <p class="error" data-error role="alert" hidden></p>
         <p class="processing" role="status" hidden><span class="spinner"></span> 正在复制并应用 dist…</p>
       </div>
@@ -316,7 +322,7 @@ function folderDialog(folder: Folder) {
 function importedDialog(site: Site) {
   const running = data?.running
   showDialog('compact', `${dialogHeader('站点已导入', site.name)}
-    <div class="dialog-body form-stack"><code class="address-preview">${address(site.id, site.settings.port)}</code>
+    <div class="dialog-body form-stack"><code class="address-preview">${address(site)}</code>
     ${running ? '' : '<p class="hint">启动 Nginx 后，其他已启用的站点也会恢复。</p>'}
     <p class="error" data-error role="alert" hidden></p></div>
     <div class="dialog-footer"><button class="button secondary" data-cancel>稍后</button><button class="button primary" data-open data-auto-focus>${running ? '打开站点' : '启动 Nginx 并打开'}</button></div>`,
@@ -371,6 +377,61 @@ function deleteDialog(site: Site) {
   })
 }
 
+function hostDialog(site: Site) {
+  const current = site.localHost || `site-${site.id.replace(/-/g, '')}`
+  showDialog('compact', `${dialogHeader('修改本地域名', '只修改 .localhost 前面的部分；端口和其他配置保持不变。')}
+    <form class="dialog-form">
+      <div class="dialog-body form-stack">
+        <label>本地域名前缀<div class="host-field"><input name="localHost" maxlength="63" value="${escapeHtml(current)}" placeholder="${escapeHtml(current)}" pattern="[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?" required data-auto-focus><span>.localhost</span></div></label>
+        <div class="field-label">当前地址<code class="address-preview" data-address>${address(site)}</code></div>
+        <p class="hint">可使用字母、数字和连字符，不能以连字符开头或结尾。修改后旧地址会立即失效。</p>
+        <p class="error" data-error role="alert" hidden></p>
+        <p class="processing" role="status" hidden><span class="spinner"></span> 正在校验并应用新域名…</p>
+      </div>
+      <div class="dialog-footer"><button type="button" class="button secondary" data-cancel>取消</button><button class="button primary">保存并应用</button></div>
+    </form>`, () => { if (!busy) dialog.close() })
+  const form = dialog.querySelector<HTMLFormElement>('form')!
+  const input = form.elements.namedItem('localHost') as HTMLInputElement
+  const preview = dialog.querySelector<HTMLElement>('[data-address]')!
+  dialog.querySelector('[data-cancel]')?.addEventListener('click', () => requestClose())
+  form.addEventListener('input', () => {
+    const value = input.value.trim().toLowerCase().replace(/\.localhost$/i, '')
+    preview.textContent = `http://${value || current}.localhost:${site.settings.port}/`
+    dialogError('')
+  })
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    if (busy || trayBusy || !form.checkValidity()) {
+      form.reportValidity()
+      return
+    }
+    const nextHost = input.value.trim().toLowerCase().replace(/\.localhost$/i, '')
+    if (nextHost === current) {
+      dialog.close()
+      return
+    }
+    busy = 'host'
+    dialogError('')
+    dialogBusy(true)
+    dialog.querySelector<HTMLElement>('.processing')!.hidden = false
+    try {
+      data = await invoke<Snapshot>('rename_site_host', { id: site.id, localHost: input.value })
+      const renamed = data.sites.find(candidate => candidate.id === site.id)
+      dialog.close()
+      notice(data.running && site.enabled ? `域名已改为 ${renamed ? host(renamed) : nextHost + '.localhost'}` : `域名已保存，站点启用后生效`)
+    } catch (error) {
+      const message = errorText(error)
+      await refresh()
+      dialogError(message)
+      dialogBusy(false)
+      dialog.querySelector<HTMLElement>('.processing')!.hidden = true
+    } finally {
+      busy = ''
+    }
+  })
+  input.select()
+}
+
 function settingsDialog(site: Site) {
   const original = site.settings
   const originalText = JSON.stringify(original)
@@ -382,7 +443,7 @@ function settingsDialog(site: Site) {
     <form class="dialog-form">
       <div class="dialog-body">
         <div class="form-stack" role="tabpanel" id="common-panel" aria-labelledby="common-tab">
-          <label class="field-label">本地端口<input type="number" name="port" min="1024" max="65535" required value="${original.port}"><code class="address-preview" data-address>${address(site.id, original.port)}</code></label>
+          <label class="field-label">本地端口<input type="number" name="port" min="1024" max="65535" required value="${original.port}"><code class="address-preview" data-address>${address(site, original.port)}</code></label>
           <label class="check-field"><span><strong>History 路由回退</strong><small>直接访问或刷新前端子页面时回退到 index.html。</small></span><input name="history" type="checkbox" ${original.history ? 'checked' : ''}></label>
           <div class="form-stack proxy-fields">
             <label>API 路径<input name="apiPath" value="${escapeHtml(original.apiPath)}" placeholder="/api/"></label>
@@ -482,7 +543,7 @@ function settingsDialog(site: Site) {
 
   form.addEventListener('input', () => {
     const port = settings().port
-    form.querySelector('[data-address]')!.textContent = port >= 1024 && port <= 65535 ? address(site.id, port) : '—'
+    form.querySelector('[data-address]')!.textContent = port >= 1024 && port <= 65535 ? address(site, port) : '—'
     dialogError('')
     if (tabs[1].getAttribute('aria-selected') === 'true') refreshPreview()
   })
@@ -529,7 +590,7 @@ function settingsDialog(site: Site) {
 }
 
 async function copyAddress(site: Site) {
-  const value = address(site.id, site.settings.port)
+  const value = address(site)
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(value)
@@ -566,10 +627,11 @@ list.addEventListener('click', async event => {
   if (action === 'copy') return void copyAddress(site)
   if (busy || trayBusy) return
   if (action === 'settings') return settingsDialog(site)
+  if (action === 'host') return hostDialog(site)
   if (action === 'delete') return deleteDialog(site)
   if (action === 'update') {
     showDialog('compact', `${dialogHeader(`更新 ${site.name}`, '拖入新的 dist 或从磁盘选择。')}
-      <div class="dialog-body form-stack"><code class="address-preview">${address(site.id, site.settings.port)}</code><p class="error" role="alert" data-error hidden></p></div>
+      <div class="dialog-body form-stack"><code class="address-preview">${address(site)}</code><p class="error" role="alert" data-error hidden></p></div>
       <div class="dialog-footer"><button class="button secondary" data-cancel>取消</button><button class="button primary" data-pick data-auto-focus>选择文件夹</button></div>`)
     dropForDialog = directory => void confirmFolder(directory, site)
     dialog.querySelector('[data-cancel]')?.addEventListener('click', () => dialog.close())

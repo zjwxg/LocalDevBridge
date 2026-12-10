@@ -231,6 +231,9 @@ textarea { resize: vertical; min-height: 83px; }
 .folder-path code, .address-preview { display: block; min-width: 0; padding: 8px 9px; font-weight: 400; font-size: 12px; background: #f1f3ef; border: 1px solid #e7ebe4; border-radius: 7px; }
 .folder-path code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .address-preview { width: fit-content; overflow-wrap: anywhere; color: #2a4886; }
+.host-field { display: flex; align-items: center; min-width: 0; gap: 4px; }
+.host-field input { flex: 1; }
+.host-field span { flex: none; color: var(--muted); font-weight: 500; }
 .hint, .processing { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; font-weight: 400; }
 .processing { display: flex; align-items: center; gap: 7px; color: #2d4d9d; }
 .spinner { width: 13px; height: 13px; border: 2px solid #c2d0f6; border-top-color: var(--action); border-radius: 50%; animation: spin 750ms linear infinite; }

@@ -7,7 +7,7 @@ LocalDevBridge lets backend developers test their APIs through the frontend in a
 - **Frontend development** continues on the existing development server, such as Vite, with hot reload.
 - **Backend integration testing** uses the imported build. To test frontend changes, rebuild the frontend and select **更新 dist** (Update dist) in the site menu.
 
-`v0.1.0` provides installers for **Windows x64**, **macOS Apple Silicon (arm64)**, and **Linux x64**. Windows 10 22H2 has been verified at runtime. The macOS and Linux packages pass CI builds but have not yet been manually verified at runtime.
+`v0.1.1` provides installers for **Windows x64**, **macOS Apple Silicon (arm64)**, and **Linux x64**. Windows 10 22H2 has been verified at runtime. The macOS and Linux packages pass CI builds but have not yet been manually verified at runtime.
 
 | Platform | Recommended asset | Other assets |
 | --- | --- | --- |
@@ -26,6 +26,8 @@ The app's controls are labeled in Chinese. The steps below include the labels as
 3. Start the backend. In the site menu, open **配置 → 常用设置** (Settings → General), fill in **API 路径** (API path) and **API 转发地址** (API upstream URL), then select **保存并应用** (Save and apply). See [API Proxy](#api-proxy) for examples.
 4. Select **启动 Nginx** (Start Nginx), then open the URL on the site card and test the API by using the page in your browser. Each site has its own `.localhost` URL, accessible only from the computer running LocalDevBridge.
 5. When you receive a new build, select **更新 dist** (Update dist) in the site menu. This replaces the managed copy and keeps the site URL and settings.
+
+Use **修改域名** (Change host) in the site menu to replace `site-<random>` in `http://site-<random>.localhost:<port>/` with a memorable name, such as `http://crm.localhost:18081/`. Enter only the part before `.localhost`; letters, digits, and hyphens are allowed, and the name must be unique across sites. The port stays unchanged and the old address stops working.
 
 The service button in the main window starts or stops Nginx for all sites. The **启用** (Enable) and **停用** (Disable) controls apply to the selected site. Closing the main window keeps the app running in the system tray. Select **退出并停止 Nginx** (Quit and stop Nginx) from the tray menu to exit and stop the service.
 
