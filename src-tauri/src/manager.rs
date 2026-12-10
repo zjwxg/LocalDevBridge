@@ -79,7 +79,7 @@ impl Manager {
         self.server.stop()
     }
 
-    pub fn url(&self, id: Uuid) -> AppResult<String> {
+    pub fn url(&mut self, id: Uuid) -> AppResult<String> {
         if !self.server.running() {
             return Err("请先启动 Nginx。".into());
         }
