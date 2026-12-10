@@ -31,7 +31,7 @@ Use **修改域名** (Change host) in the site menu to replace `site-<random>` i
 
 The service button in the main window starts or stops Nginx for all sites. The **启用** (Enable) and **停用** (Disable) controls apply to the selected site. Closing the main window keeps the app running in the system tray. Select **退出并停止 Nginx** (Quit and stop Nginx) from the tray menu to exit and stop the service.
 
-Use **检查更新** (Check for updates) at the top of the window to fetch the signed latest release from GitHub Releases. When a newer version is available, you can review the notes, follow download progress, and install it directly; the installer verifies the signature. On macOS and Linux the app restarts automatically after installation.
+Use **检查更新** (Check for updates) to check GitHub Releases for a newer version and verify the update package signature after downloading. On Windows, use the NSIS installer for in-app updates. On Linux, in-app updates target AppImage; update deb installations using a package. Nginx stops before installation and the app restarts afterwards. The update flow has not yet been verified across installed versions.
 
 ## Site Settings
 

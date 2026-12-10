@@ -112,19 +112,23 @@ async function updateDialog(update: Update) {
       ${update.body ? `<pre class="release-notes">${escapeHtml(update.body)}</pre>` : '<p class="hint">该版本没有提供更新说明。</p>'}
       <div class="update-progress" data-progress hidden><span><i data-bar></i></span><code data-progress-text>准备下载…</code></div>
       <p class="error" data-error role="alert" hidden></p>
+      <p class="hint">安装前会停止 Nginx，并在更新后重启应用。</p>
     </div>
     <div class="dialog-footer"><button type="button" class="button secondary" data-later>稍后</button><button class="button primary" data-install data-auto-focus>下载并安装</button></div>`, () => { if (!installing) dialog.close() })
   const install = dialog.querySelector<HTMLButtonElement>('[data-install]')!
   const progress = dialog.querySelector<HTMLElement>('[data-progress]')!
   const bar = dialog.querySelector<HTMLElement>('[data-bar]')!
   const progressText = dialog.querySelector<HTMLElement>('[data-progress-text]')!
-  dialog.querySelector('[data-later]')?.addEventListener('click', () => {
-    void update.close()
-    dialog.close()
-  })
+  dialog.addEventListener('close', () => { void update.close() }, { once: true })
+  dialog.querySelector('[data-later]')?.addEventListener('click', () => dialog.close())
   install.addEventListener('click', async () => {
-    if (installing) return
+    if (installing || busy || trayBusy) return
     installing = true
+    busy = 'app-update'
+    downloaded = 0
+    total = 0
+    bar.style.width = '0'
+    render()
     dialogError('')
     progress.hidden = false
     dialogBusy(true)
@@ -149,6 +153,7 @@ async function updateDialog(update: Update) {
         }
       })
       install.textContent = '正在安装…'
+      data = await invoke<Snapshot>('set_service', { running: false })
       await update.install()
       dialog.close()
       notice('更新已安装，正在重启…')
@@ -158,12 +163,14 @@ async function updateDialog(update: Update) {
       dialogError(errorText(error))
       install.textContent = '重试安装'
       dialogBusy(false)
+      busy = ''
+      render()
     }
   })
 }
 
 async function checkUpdate() {
-  if (updateButton.disabled) return
+  if (updateButton.disabled || dialog.open || busy || trayBusy) return
   updateButton.disabled = true
   updateButton.textContent = '检查中…'
   try {

@@ -5,6 +5,7 @@
   "permissions": [
     "core:event:default",
     "dialog:allow-open",
-    "updater:default"
+    "updater:default",
+    "process:allow-restart"
   ]
 }
