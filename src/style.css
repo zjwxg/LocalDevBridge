@@ -232,6 +232,12 @@ textarea { resize: vertical; min-height: 83px; }
 .folder-path code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .address-preview { width: fit-content; overflow-wrap: anywhere; color: #2a4886; }
 .toolbar-actions { display: flex; align-items: center; gap: 9px; }
+.about-identity { display: flex; align-items: center; gap: 12px; }
+.about-identity .app-mark { flex: none; }
+.about-identity p { margin: 4px 0 0; }
+.about-storage { display: grid; gap: 8px; justify-items: start; }
+.about-storage code { width: 100%; overflow-wrap: anywhere; }
+[data-version-status] { overflow-wrap: anywhere; }
 .update-summary { display: grid; gap: 4px; }
 .update-summary span { color: var(--muted); font-size: 12px; font-weight: 400; }
 .release-notes { max-height: 160px; overflow: auto; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #f2f4f0; color: var(--text); font-size: 12px; font-weight: 400; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }

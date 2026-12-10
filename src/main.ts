@@ -1,3 +1,4 @@
+import { getVersion } from '@tauri-apps/api/app'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -40,10 +41,11 @@ app.innerHTML = `
   <header class="toolbar">
     <div class="identity">
       <span class="app-mark" aria-hidden="true"><i></i><i></i></span>
-      <div><strong>LocalDevBridge</strong><span>本地联调桥</span></div>
+      <div><strong>LocalDevBridge</strong><span id="app-version">本地联调桥</span></div>
     </div>
     <div class="toolbar-actions">
-      <button class="button secondary" id="update">检查更新</button>
+      <button class="button secondary" id="update" hidden>更新</button>
+      <button class="button secondary" id="about">关于</button>
       <button class="button primary" id="add"><span class="plus" aria-hidden="true">+</span> 导入 dist</button>
     </div>
   </header>
@@ -70,6 +72,8 @@ app.innerHTML = `
 const list = document.querySelector<HTMLDivElement>('#sites')!
 const add = document.querySelector<HTMLButtonElement>('#add')!
 const updateButton = document.querySelector<HTMLButtonElement>('#update')!
+const aboutButton = document.querySelector<HTMLButtonElement>('#about')!
+const versionLabel = document.querySelector<HTMLElement>('#app-version')!
 const serviceAction = document.querySelector<HTMLButtonElement>('#service-action')!
 const serviceStatus = document.querySelector<HTMLElement>('#service-status')!
 const serviceDescription = document.querySelector<HTMLElement>('#service-description')!
@@ -86,6 +90,10 @@ let trayBusy = false
 let restoringFocus: HTMLElement | null = null
 let requestClose = () => dialog.close()
 let dropForDialog: ((directory: string) => void) | undefined
+let appVersion = ''
+let availableUpdate: Update | null = null
+let checkingUpdate = false
+let updateStatus = '尚未检查更新'
 
 function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!))
@@ -102,7 +110,7 @@ function formatBytes(bytes: number) {
   return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`
 }
 
-async function updateDialog(update: Update) {
+function updateDialog(update: Update) {
   let total = 0
   let downloaded = 0
   let installing = false
@@ -119,7 +127,6 @@ async function updateDialog(update: Update) {
   const progress = dialog.querySelector<HTMLElement>('[data-progress]')!
   const bar = dialog.querySelector<HTMLElement>('[data-bar]')!
   const progressText = dialog.querySelector<HTMLElement>('[data-progress-text]')!
-  dialog.addEventListener('close', () => { void update.close() }, { once: true })
   dialog.querySelector('[data-later]')?.addEventListener('click', () => dialog.close())
   install.addEventListener('click', async () => {
     if (installing || busy || trayBusy) return
@@ -153,7 +160,7 @@ async function updateDialog(update: Update) {
         }
       })
       install.textContent = '正在安装…'
-      data = await invoke<Snapshot>('set_service', { running: false })
+      await invoke('prepare_update')
       await update.install()
       dialog.close()
       notice('更新已安装，正在重启…')
@@ -165,24 +172,118 @@ async function updateDialog(update: Update) {
       dialogBusy(false)
       busy = ''
       render()
+      void refresh()
     }
   })
 }
 
-async function checkUpdate() {
-  if (updateButton.disabled || dialog.open || busy || trayBusy) return
-  updateButton.disabled = true
-  updateButton.textContent = '检查中…'
-  try {
-    const update = await check()
-    if (update) await updateDialog(update)
-    else notice('当前已是最新版本')
-  } catch (error) {
-    notice(errorText(error), true)
-  } finally {
-    updateButton.disabled = false
-    updateButton.textContent = '检查更新'
+function renderUpdate() {
+  updateButton.hidden = !availableUpdate
+  updateButton.disabled = checkingUpdate || Boolean(busy) || trayBusy
+  const status = dialog.querySelector<HTMLElement>('[data-version-status]')
+  const checkButton = dialog.querySelector<HTMLButtonElement>('[data-check-version]')
+  const installButton = dialog.querySelector<HTMLButtonElement>('[data-show-update]')
+  if (status) status.textContent = checkingUpdate ? '正在检查更新…' : updateStatus
+  if (checkButton) checkButton.disabled = updateButton.disabled
+  if (installButton) {
+    installButton.hidden = !availableUpdate
+    installButton.disabled = updateButton.disabled
   }
+}
+
+async function checkUpdate() {
+  if (checkingUpdate || busy || trayBusy) return
+  checkingUpdate = true
+  renderUpdate()
+  try {
+    const previouslyAvailable = availableUpdate
+    availableUpdate = await check({ timeout: 15000 })
+    updateStatus = availableUpdate ? `发现新版本 v${availableUpdate.version}` : '当前已是最新版本'
+    if (previouslyAvailable) void previouslyAvailable.close().catch(() => {})
+  } catch (error) {
+    updateStatus = `检查更新失败，请重试。${errorText(error)}`
+  } finally {
+    checkingUpdate = false
+    renderUpdate()
+  }
+}
+
+function aboutDialog() {
+  showDialog('compact', `${dialogHeader('关于 LocalDevBridge')}
+    <div class="dialog-body form-stack">
+      <div class="about-identity"><span class="app-mark" aria-hidden="true"><i></i><i></i></span>
+        <div><strong>LocalDevBridge</strong><p class="hint">本地前后端联调工具 · <span data-app-version></span></p></div>
+      </div>
+      <div class="about-storage"><strong>数据目录</strong>
+        <code class="address-preview" data-data-path>正在读取…</code>
+        <button class="button secondary" data-pick-storage>更改数据目录</button>
+      </div>
+      <p class="hint" role="status" data-version-status></p>
+      <p class="error" role="alert" data-error hidden></p>
+    </div>
+    <div class="dialog-footer"><button class="button secondary" data-check-version data-auto-focus>检查更新</button>
+      <button class="button primary" data-show-update hidden>查看更新</button></div>`, () => { if (!busy) dialog.close() })
+  dialog.querySelector<HTMLElement>('[data-app-version]')!.textContent = appVersion ? `v${appVersion}` : '版本未知'
+  const dataPath = dialog.querySelector<HTMLElement>('[data-data-path]')!
+  const storageButton = dialog.querySelector<HTMLButtonElement>('[data-pick-storage]')!
+  const loadPath = async () => {
+    storageButton.disabled = true
+    try {
+      dataPath.textContent = await invoke<string>('get_data_directory')
+      storageButton.disabled = false
+    } catch (error) {
+      dataPath.textContent = errorText(error)
+    }
+  }
+  void loadPath()
+  storageButton.addEventListener('click', async () => {
+    if (busy || trayBusy) return
+    dialogError('')
+    try {
+      const parent = await open({ directory: true, title: '选择新数据目录的上级文件夹' })
+      if (!parent || !dialog.contains(storageButton)) return
+      storageDialog(parent)
+    } catch (error) {
+      dialogError(errorText(error))
+    }
+  })
+  dialog.querySelector('[data-check-version]')?.addEventListener('click', () => void checkUpdate())
+  dialog.querySelector('[data-show-update]')?.addEventListener('click', () => {
+    if (availableUpdate && !checkingUpdate && !busy && !trayBusy) updateDialog(availableUpdate)
+  })
+  renderUpdate()
+}
+
+function storageDialog(parent: string) {
+  showDialog('compact', `${dialogHeader('更改数据目录')}
+    <div class="dialog-body form-stack">
+      <p class="hint">将在所选位置下新建 LocalDevBridge-data 文件夹。现有站点、配置和日志会复制过去，原目录保留作为备份。请先停止 Nginx。</p>
+      <code class="address-preview">${escapeHtml(parent)}</code>
+      <p class="error" role="alert" data-error hidden></p>
+    </div>
+    <div class="dialog-footer"><button class="button secondary" data-back data-auto-focus>返回</button>
+      <button class="button primary" data-confirm-storage>复制并切换</button></div>`, () => { if (!busy) aboutDialog() })
+  dialog.querySelector('[data-back]')?.addEventListener('click', aboutDialog)
+  dialog.querySelector<HTMLButtonElement>('[data-confirm-storage]')!.addEventListener('click', async () => {
+    if (busy || trayBusy) return
+    busy = 'change-storage'
+    dialogError('')
+    dialogBusy(true)
+    render()
+    try {
+      data = await invoke<Snapshot>('change_data_directory', { parent })
+      notice('已切换数据目录')
+      busy = ''
+      dialogBusy(false)
+      aboutDialog()
+    } catch (error) {
+      dialogError(errorText(error))
+      dialogBusy(false)
+    } finally {
+      busy = ''
+      render()
+    }
+  })
 }
 
 function host(site: Site) {
@@ -194,6 +295,8 @@ function address(site: Site, port = site.settings.port) {
 }
 
 function render() {
+  aboutButton.disabled = Boolean(busy)
+  renderUpdate()
   const running = data?.running ?? false
   const active = data?.sites.filter(site => site.enabled && !data?.missing.includes(site.id)).length ?? 0
   signal.dataset.state = busy.startsWith('service') || trayBusy ? 'busy' : running ? 'running' : 'stopped'
@@ -798,10 +901,20 @@ dialog.addEventListener('close', () => {
 })
 
 add.addEventListener('click', () => void pickFolder())
-updateButton.addEventListener('click', () => void checkUpdate())
+aboutButton.addEventListener('click', aboutDialog)
+updateButton.addEventListener('click', () => {
+  if (availableUpdate && !dialog.open && !busy && !trayBusy) updateDialog(availableUpdate)
+})
 serviceAction.addEventListener('click', () => void toggleService(!data?.running))
 render()
 void refresh()
+void getVersion().then(version => {
+  appVersion = version
+  versionLabel.textContent = `v${version}`
+  const versionText = dialog.querySelector<HTMLElement>('[data-app-version]')
+  if (versionText) versionText.textContent = `v${version}`
+}).catch(error => notice(errorText(error), true))
+void checkUpdate()
 
 Promise.all([
   getCurrentWebview().onDragDropEvent(event => {

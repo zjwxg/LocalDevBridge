@@ -7,7 +7,7 @@ LocalDevBridge lets backend developers test their APIs through the frontend in a
 - **Frontend development** continues on the existing development server, such as Vite, with hot reload.
 - **Backend integration testing** uses the imported build. To test frontend changes, rebuild the frontend and select **更新 dist** (Update dist) in the site menu.
 
-`v0.1.3` provides installers for **Windows x64**, **macOS Apple Silicon (arm64)**, and **Linux x64**, with in-app updates added. Windows 10 22H2 has been verified at runtime. The macOS and Linux packages pass CI builds but have not yet been manually verified at runtime.
+`v0.1.4` provides installers for **Windows x64**, **macOS Apple Silicon (arm64)**, and **Linux x64**. It adds an About dialog and a data directory setting, and fixes a startup error caused by empty site folders. See the [release notes](.github/release-notes/v0.1.4.md).
 
 | Platform | Recommended asset | Other assets |
 | --- | --- | --- |
@@ -31,7 +31,7 @@ Use **修改域名** (Change host) in the site menu to replace `site-<random>` i
 
 The service button in the main window starts or stops Nginx for all sites. The **启用** (Enable) and **停用** (Disable) controls apply to the selected site. Closing the main window keeps the app running in the system tray. Select **退出并停止 Nginx** (Quit and stop Nginx) from the tray menu to exit and stop the service.
 
-Use **检查更新** (Check for updates) to check GitHub Releases for a newer version and verify the update package signature after downloading. On Windows, use the NSIS installer for in-app updates. On Linux, in-app updates target AppImage; update deb installations using a package. Nginx stops before installation and the app restarts afterwards. The update flow has not yet been verified across installed versions.
+The main window shows the installed version. The app checks GitHub Releases on startup and shows **更新** (Update) when a newer version is available. Open **关于 → 检查更新** (About → Check for updates) for a manual check. The app verifies the download signature, stops Nginx before installation, and restarts afterwards. Use the NSIS installer for Windows in-app updates and AppImage for Linux in-app updates. Update deb installations using a package.
 
 ## Site Settings
 
@@ -68,7 +68,11 @@ Start and end the API path with `/`. Leave the API upstream URL blank to disable
 | The page loads, but API requests return 502 | Check that the upstream service is reachable and the port is correct. If the upstream uses a hostname, resave the site settings after changing VPN or DNS settings to refresh name resolution. |
 | Nginx reports that a port is in use | Choose a free port in the site settings, then use the updated URL on the site card. |
 
-Site copies, configuration, and logs are stored in `com.localwebserver.desktop` under the application data directory: `%LOCALAPPDATA%\com.localwebserver.desktop` on Windows, `~/Library/Application Support/com.localwebserver.desktop` on macOS, and `~/.local/share/com.localwebserver.desktop` on Linux. Check `logs/error.log` in that folder when troubleshooting Nginx startup or proxy errors.
+On Windows, site copies, configuration, and logs are stored in `data` under the installation folder when writable. If the installation folder is read-only, the app continues to use the previous data directory or uses `%LOCALAPPDATA%\com.localwebserver.desktop` on a fresh install. When switching to a writable installation folder, the app copies the existing data and keeps a backup at the original location. macOS and Linux use their standard app data locations by default.
+
+Open **关于 → 更改数据目录** (About → Change data directory) to see the active path or copy data to a `LocalDevBridge-data` folder at the selected location. Stop Nginx before switching. The original directory remains available as a backup. Check `logs/error.log` under the active directory when troubleshooting Nginx startup or proxy errors.
+
+On Windows, select **Delete app data** in the NSIS uninstaller to remove the app-managed `data` directory and the current user's default app data. In-place upgrades preserve the data. If you choose to uninstall the old version first, keep the app data when prompted. Custom folders and migration backups remain under your control, and MSI uninstall also preserves the site directory.
 
 ## Build from Source
 

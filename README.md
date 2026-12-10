@@ -7,7 +7,7 @@ LocalDevBridge（本地联调桥）让后端开发者通过前端页面验证本
 - **前端日常开发**：继续用 Vite 等开发服务器和原有地址，热更新流程不变。
 - **后端页面联调**：用 LocalDevBridge 打开已导入的 `dist`，API 请求经 Nginx 转发到后端。前端代码变更后需重新构建，再在站点菜单中选择 **更新 dist**。
 
-`v0.1.3` 提供 **Windows x64**、**macOS Apple Silicon（arm64）** 和 **Linux x64** 安装包，并加入站内更新。Windows 10 22H2 已完成运行验证；macOS 与 Linux 已通过 CI 构建，但尚未进行人工运行验证。
+`v0.1.4` 提供 **Windows x64**、**macOS Apple Silicon（arm64）** 和 **Linux x64** 安装包。此版本加入「关于」和数据目录设置，并修复空站点目录导致列表无法打开的问题。详见 [更新日志](.github/release-notes/v0.1.4.md)。
 
 | 平台 | 推荐资产 | 其他资产 |
 | --- | --- | --- |
@@ -29,7 +29,7 @@ LocalDevBridge（本地联调桥）让后端开发者通过前端页面验证本
 
 主窗口的服务按钮控制整个 Nginx 实例。站点卡片的 **启用 / 停用** 只影响该项目。关闭主窗口会将应用留在系统托盘，选择托盘菜单里的 **退出并停止 Nginx** 可结束服务。
 
-点击顶部 **检查更新** 可从 GitHub Releases 检查新版本，并在下载后校验更新包签名。Windows 建议使用 NSIS 安装包；Linux 应用内更新面向 AppImage，使用 deb 安装时请通过安装包更新。安装前会停止 Nginx，完成后应用会重启。此更新流程尚待实际跨版本验证。
+主界面显示当前版本，启动时会检查 GitHub Releases，有新版时才显示 **更新**。也可以打开 **关于 → 检查更新** 手动检查。下载安装前会校验安装包签名，安装时会停止 Nginx 并重启应用。Windows 建议使用 NSIS 安装包，Linux 应用内更新面向 AppImage，deb 用户可通过安装包升级。
 
 ## 站点配置
 
@@ -66,7 +66,11 @@ LocalDevBridge（本地联调桥）让后端开发者通过前端页面验证本
 | 页面正常，但 API 返回 502 | 检查目标服务是否可达、端口是否正确。使用域名的上游在切换 VPN 或 DNS 后，可以重新保存该站点配置来刷新解析。 |
 | Nginx 提示端口被占用 | 在站点配置中换一个未占用的端口，并使用卡片更新后的访问地址。 |
 
-站点副本、配置和日志位于应用数据目录下的 `com.localwebserver.desktop`：Windows 为 `%LOCALAPPDATA%\com.localwebserver.desktop`，macOS 为 `~/Library/Application Support/com.localwebserver.desktop`，Linux 为 `~/.local/share/com.localwebserver.desktop`。排查 Nginx 启动和代理错误时，可查看其中的 `logs/error.log`。
+Windows 优先把站点副本、配置和日志保存在安装目录下的 `data` 文件夹。安装位置不可写时，已有用户会继续使用原来的数据目录，全新安装会使用 `%LOCALAPPDATA%\com.localwebserver.desktop`。切换到可写的安装目录时，应用会复制原有数据并保留备份。macOS 和 Linux 默认使用各自的应用数据目录。
+
+在 **关于 → 更改数据目录** 可查看当前路径，或将数据复制到所选位置的 `LocalDevBridge-data` 文件夹。请先停止 Nginx，切换后原目录会保留。排查 Nginx 启动和代理问题时，可查看当前数据目录下的 `logs/error.log`。
+
+Windows 的 NSIS 安装包支持在卸载时勾选 **删除应用数据**，清理安装目录内由应用创建的 `data` 和该用户的默认应用数据。覆盖升级会保留数据。手动升级如果选择先卸载旧版，请保留应用数据。自选目录和迁移备份由用户管理，MSI 安装包也会保留站点目录。
 
 ## 从源码构建
 

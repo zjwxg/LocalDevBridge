@@ -31,11 +31,9 @@ impl Manager {
     pub fn new(root: PathBuf, resources: &Path) -> AppResult<Self> {
         let server = Server::new(root.clone(), resources)?;
         let registry: Registry = match fs::read(root.join("projects.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|error| format!("无法读取站点列表：{error}"))?,
+            Ok(bytes) => parse_registry(&bytes)?,
             Err(error) if error.kind() == ErrorKind::NotFound => {
-                let mut existing = fs::read_dir(root.join("sites")).map_err(display)?;
-                if existing.next().is_some() {
+                if has_site_content(&root.join("sites"))? {
                     return Err(format!("项目记录缺失。请恢复 {} 后重启，现有产物已保留。", root.join("projects.json").display()));
                 }
                 atomic_write(&root.join("projects.json"), br#"{"sites":[]}"#)?;
@@ -43,10 +41,13 @@ impl Manager {
             }
             Err(error) => return Err(display(error)),
         };
-        validate_keys(&registry)?;
         let manager = Self { root, registry, server };
         manager.clean_versions();
         Ok(manager)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     pub fn snapshot(&mut self) -> Snapshot {
@@ -291,6 +292,12 @@ fn find_mut(registry: &mut Registry, id: Uuid) -> AppResult<&mut Site> {
     registry.sites.iter_mut().find(|site| site.id == id).ok_or_else(|| "项目已不存在。".into())
 }
 
+pub(crate) fn parse_registry(bytes: &[u8]) -> AppResult<Registry> {
+    let registry = serde_json::from_slice(bytes).map_err(|error| format!("无法读取站点列表：{error}"))?;
+    validate_keys(&registry)?;
+    Ok(registry)
+}
+
 fn validate_keys(registry: &Registry) -> AppResult<()> {
     let mut ports = HashSet::new();
     let mut ids = HashSet::new();
@@ -323,7 +330,24 @@ fn validate_directory(directory: &Path) -> AppResult<()> {
     }
 }
 
-fn copy_tree(directory: &Path, target: &Path) -> AppResult<()> {
+pub(crate) fn has_site_content(directory: &Path) -> AppResult<bool> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(display(error)),
+    };
+    validate_directory(directory)?;
+    for item in entries {
+        let path = item.map_err(display)?.path();
+        let metadata = fs::symlink_metadata(&path).map_err(display)?;
+        if platform::is_link(&metadata) || !metadata.is_dir() || has_site_content(&path)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn copy_tree(directory: &Path, target: &Path) -> AppResult<()> {
     validate_directory(directory)?;
     for item in fs::read_dir(directory).map_err(display)? {
         let item = item.map_err(display)?;

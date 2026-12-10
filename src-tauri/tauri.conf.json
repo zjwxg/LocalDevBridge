@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "LocalDevBridge",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "identifier": "com.localwebserver.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -31,6 +31,12 @@
     "targets": ["nsis"],
     "createUpdaterArtifacts": true,
     "icon": ["icons/icon.ico", "icons/icon.png"],
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/installer-hooks.nsh",
+        "languages": ["English", "SimpChinese"]
+      }
+    },
     "resources": {
       "vendor/nginx/": "nginx/"
     }

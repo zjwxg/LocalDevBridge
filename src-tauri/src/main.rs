@@ -4,6 +4,7 @@ mod config;
 mod manager;
 mod platform;
 mod server;
+mod storage;
 
 use config::{AppResult, Settings};
 use manager::{Manager, Snapshot};
@@ -37,7 +38,41 @@ async fn work<T: Send + 'static>(
 
 #[tauri::command]
 async fn snapshot(app: AppHandle) -> AppResult<Snapshot> {
-    work(app, |manager| Ok(manager.snapshot())).await
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Backend>();
+        let mut backend = state.0.lock().map_err(|_| "无法读取应用状态。")?;
+        if backend.is_err() {
+            *backend = initialize(&app);
+        }
+        backend.as_mut().map(Manager::snapshot).map_err(|error| error.clone())
+    }).await.map_err(server::display)?
+}
+
+#[tauri::command]
+async fn get_data_directory(app: AppHandle) -> AppResult<PathBuf> {
+    work(app, |manager| Ok(manager.root().to_path_buf())).await
+}
+
+#[tauri::command]
+async fn change_data_directory(app: AppHandle, parent: PathBuf) -> AppResult<Snapshot> {
+    let local = app.path().app_local_data_dir().map_err(server::display)?;
+    let resources = nginx_resources(&app)?;
+    work(app, move |manager| {
+        storage::change(manager, &parent, &local, &resources)?;
+        Ok(manager.snapshot())
+    }).await
+}
+
+#[tauri::command]
+async fn prepare_update(app: AppHandle) -> AppResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Backend>();
+        let mut backend = state.0.lock().map_err(|_| "无法读取应用状态。")?;
+        match backend.as_mut() {
+            Ok(manager) => manager.shutdown(),
+            Err(_) => Ok(()),
+        }
+    }).await.map_err(server::display)?
 }
 
 #[tauri::command]
@@ -109,13 +144,18 @@ async fn open_site(app: AppHandle, id: Uuid) -> AppResult<()> {
     app.opener().open_url(address, None::<&str>).map_err(server::display)
 }
 
-fn initialize(app: &AppHandle) -> AppResult<Manager> {
-    let root = app.path().app_local_data_dir().map_err(server::display)?;
+fn nginx_resources(app: &AppHandle) -> AppResult<PathBuf> {
     let mut resources = app.path().resolve("nginx", BaseDirectory::Resource).map_err(server::display)?;
     if cfg!(debug_assertions) && !resources.join(platform::NGINX).is_file() {
         resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/nginx");
     }
-    Manager::new(root, &resources)
+    Ok(resources)
+}
+
+fn initialize(app: &AppHandle) -> AppResult<Manager> {
+    let resources = nginx_resources(app)?;
+    let local = app.path().app_local_data_dir().map_err(server::display)?;
+    Manager::new(storage::initial_root(&local)?, &resources)
 }
 
 fn show(app: &AppHandle) {
@@ -146,7 +186,7 @@ fn tray_action(app: &AppHandle, action: &str) {
         "quit" => {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
-                match work(app.clone(), |manager| manager.shutdown()).await {
+                match prepare_update(app.clone()).await {
                     Ok(()) => app.exit(0),
                     Err(error) => {
                         show(&app);
@@ -202,7 +242,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             snapshot, set_service, inspect_folder, import_site, update_site,
-            set_site_enabled, rename_site_host, delete_site, preview_site, save_site, open_site
+            set_site_enabled, rename_site_host, delete_site, preview_site, save_site, open_site,
+            get_data_directory, change_data_directory, prepare_update
         ])
         .run(tauri::generate_context!())
         .expect("cannot start LocalDevBridge");

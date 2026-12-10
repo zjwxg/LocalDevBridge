@@ -142,4 +142,9 @@ jobs:
           gh release download "$RELEASE_TAG" --pattern '*.sig' --dir signatures
           node scripts/create-update-manifest.mjs
           gh release upload "$RELEASE_TAG" latest.json --clobber
-          gh release edit "$RELEASE_TAG" --draft=false
+          release_args=(--draft=false --latest)
+          notes_file=".github/release-notes/$RELEASE_TAG.md"
+          if [[ -f "$notes_file" ]]; then
+            release_args+=(--notes-file "$notes_file")
+          fi
+          gh release edit "$RELEASE_TAG" "${release_args[@]}"

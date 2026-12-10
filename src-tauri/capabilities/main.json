@@ -3,6 +3,7 @@
   "description": "Desktop manager window",
   "windows": ["main"],
   "permissions": [
+    "core:app:allow-version",
     "core:event:default",
     "dialog:allow-open",
     "updater:default",
