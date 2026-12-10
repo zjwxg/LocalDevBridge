@@ -11,6 +11,7 @@ use url::{Host, Position, Url};
 use uuid::Uuid;
 
 pub type AppResult<T> = Result<T, String>;
+pub const DEFAULT_API_PATH: &str = "/api/";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -70,6 +71,21 @@ pub fn site_host(site: &Site) -> String {
     }
 }
 
+pub fn normalize_api_path(value: &str) -> AppResult<String> {
+    let path = value.trim();
+    if path.is_empty() {
+        return Ok(DEFAULT_API_PATH.into());
+    }
+    if path == "/"
+        || path.contains("//")
+        || path.split('/').any(|part| part == "." || part == "..")
+        || !path.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
+    {
+        return Err("请输入有效的 API 路径前缀，例如 /api/ 或 /service/v1/。".into());
+    }
+    Ok(format!("/{}/", path.trim_matches('/')))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +125,34 @@ mod tests {
         assert!(config.contains("server_name crm.localhost;"));
         let legacy = site("");
         assert_eq!(site_host(&legacy), "site-00000000000000000000000000000000.localhost");
+    }
+
+    #[test]
+    fn normalizes_blank_and_shorthand_api_paths() {
+        for path in ["", "  ", "api", "/api", "api/", "/api/"] {
+            assert_eq!(normalize_api_path(path).unwrap(), DEFAULT_API_PATH);
+        }
+        assert_eq!(normalize_api_path(" service/v1.2 ").unwrap(), "/service/v1.2/");
+        for path in ["/", "api//v1", "api/../v1", "./api", "https://example.com", "api?test", "api;"] {
+            assert!(normalize_api_path(path).is_err(), "accepted {path}");
+        }
+    }
+
+    #[test]
+    fn renders_normalized_api_prefix_for_matching_and_rewriting() {
+        let mut site = site("crm");
+        site.settings.api_path.clear();
+        site.settings.api_target = "http://127.0.0.1:6601".into();
+        let config = preview(&site, "/__probe", "token").unwrap();
+        assert!(config.contains("location ^~ /api/ {"));
+        assert!(config.contains("proxy_pass http://127.0.0.1:6601;"));
+        assert!(!config.contains("rewrite "));
+
+        site.settings.api_path = "service/v1.2".into();
+        site.settings.api_target = "http://127.0.0.1:6601/backend/".into();
+        let config = preview(&site, "/__probe", "token").unwrap();
+        assert!(config.contains("location ^~ /service/v1.2/ {"));
+        assert!(config.contains(r#"rewrite "^/service/v1\.2/(.*)$" "/backend/$1" break;"#));
     }
 }
 
@@ -168,18 +212,7 @@ fn render_site(site: &Site, probe_path: &str, signature: &str, resolution: Optio
         site.id, site.version
     );
     if !settings.api_target.trim().is_empty() {
-        let path = settings.api_path.trim();
-        if !path.starts_with('/')
-            || !path.ends_with('/')
-            || path == "/"
-            || path.contains("//")
-            || path.split('/').any(|part| part == "." || part == "..")
-            || !path.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || b"/._-".contains(&byte)
-            })
-        {
-            return Err("API 路径需以 / 开头和结尾，例如 /api/。".into());
-        }
+        let path = normalize_api_path(&settings.api_path)?;
         let url = Url::parse(settings.api_target.trim())
             .map_err(|_| "请输入有效的 HTTP 或 HTTPS 转发地址。")?;
         let target = url.as_str();

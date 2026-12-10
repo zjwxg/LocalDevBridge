@@ -23,9 +23,16 @@ for (const [platform, pattern] of Object.entries(patterns)) {
     url: `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(asset)}`,
   }
 }
+const releaseNotes = await readFile(`.github/release-notes/${tag}.md`, 'utf8').then(
+  text => text.trim(),
+  error => {
+    if (error.code !== 'ENOENT') throw error
+    return ''
+  },
+)
 await writeFile('latest.json', JSON.stringify({
   version: config.version,
-  notes: `LocalDevBridge ${tag}`,
+  notes: releaseNotes || `LocalDevBridge ${tag}`,
   pub_date: new Date().toISOString(),
   platforms,
 }, null, 2) + '\n')

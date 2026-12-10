@@ -138,7 +138,7 @@ impl Manager {
             settings: Settings {
                 port,
                 history: false,
-                api_path: "/api/".into(),
+                api_path: config::DEFAULT_API_PATH.into(),
                 api_target: String::new(),
                 snippet: String::new(),
             },
@@ -202,11 +202,14 @@ impl Manager {
         config::preview(&site, &self.server.probe_path, "<当前版本标识>")
     }
 
-    pub fn save(&mut self, id: Uuid, settings: Settings) -> AppResult<Snapshot> {
+    pub fn save(&mut self, id: Uuid, mut settings: Settings) -> AppResult<Snapshot> {
         let mut next = self.registry.clone();
         let site = find_mut(&mut next, id)?;
         if settings.port != site.settings.port && !port_free(settings.port) {
             return Err(format!("本地端口 {} 已被占用。", settings.port));
+        }
+        if !settings.api_target.trim().is_empty() {
+            settings.api_path = config::normalize_api_path(&settings.api_path)?;
         }
         site.settings = settings;
         self.server.validate_site(site)?;

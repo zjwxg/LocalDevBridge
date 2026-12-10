@@ -648,7 +648,7 @@ function settingsDialog(site: Site) {
           <div class="form-stack proxy-fields">
             <label>API 路径<input name="apiPath" value="${escapeHtml(original.apiPath)}" placeholder="/api/"></label>
             <label>API 转发地址<input name="apiTarget" value="${escapeHtml(original.apiTarget)}" spellcheck="false" placeholder="http://127.0.0.1:3000"></label>
-            <p class="hint">转发地址留空时关闭 API 代理。地址以路径结尾时，用该路径替换匹配的前缀。</p>
+            <p class="hint">API 路径留空时使用 /api/。转发地址留空时关闭代理。转发地址带路径或以 / 结尾时，会替换匹配的前缀。</p>
           </div>
         </div>
         <div class="form-stack" role="tabpanel" id="raw-panel" aria-labelledby="raw-tab" hidden>
