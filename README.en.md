@@ -7,7 +7,7 @@ LocalDevBridge lets backend developers test their APIs through the frontend in a
 - **Frontend development** continues on the existing development server, such as Vite, with hot reload.
 - **Backend integration testing** uses the imported build. To test frontend changes, rebuild the frontend and select **更新 dist** (Update dist) in the site menu.
 
-`v0.1.1` provides installers for **Windows x64**, **macOS Apple Silicon (arm64)**, and **Linux x64**. Windows 10 22H2 has been verified at runtime. The macOS and Linux packages pass CI builds but have not yet been manually verified at runtime.
+`v0.1.2` provides installers for **Windows x64**, **macOS Apple Silicon (arm64)**, and **Linux x64**. Windows 10 22H2 has been verified at runtime. The macOS and Linux packages pass CI builds but have not yet been manually verified at runtime.
 
 | Platform | Recommended asset | Other assets |
 | --- | --- | --- |

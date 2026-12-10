@@ -7,7 +7,7 @@ LocalDevBridge（本地联调桥）让后端开发者通过前端页面验证本
 - **前端日常开发**：继续用 Vite 等开发服务器和原有地址，热更新流程不变。
 - **后端页面联调**：用 LocalDevBridge 打开已导入的 `dist`，API 请求经 Nginx 转发到后端。前端代码变更后需重新构建，再在站点菜单中选择 **更新 dist**。
 
-`v0.1.1` 提供 **Windows x64**、**macOS Apple Silicon（arm64）** 和 **Linux x64** 安装包。Windows 10 22H2 已完成运行验证；macOS 与 Linux 已通过 CI 构建，但尚未进行人工运行验证。
+`v0.1.2` 提供 **Windows x64**、**macOS Apple Silicon（arm64）** 和 **Linux x64** 安装包。Windows 10 22H2 已完成运行验证；macOS 与 Linux 已通过 CI 构建，但尚未进行人工运行验证。
 
 | 平台 | 推荐资产 | 其他资产 |
 | --- | --- | --- |
