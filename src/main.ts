@@ -2,6 +2,8 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { open } from '@tauri-apps/plugin-dialog'
+import { check, type Update } from '@tauri-apps/plugin-updater'
+import { relaunch } from '@tauri-apps/plugin-process'
 import './style.css'
 
 interface Settings {
@@ -40,7 +42,10 @@ app.innerHTML = `
       <span class="app-mark" aria-hidden="true"><i></i><i></i></span>
       <div><strong>LocalDevBridge</strong><span>本地联调桥</span></div>
     </div>
-    <button class="button primary" id="add"><span class="plus" aria-hidden="true">+</span> 导入 dist</button>
+    <div class="toolbar-actions">
+      <button class="button secondary" id="update">检查更新</button>
+      <button class="button primary" id="add"><span class="plus" aria-hidden="true">+</span> 导入 dist</button>
+    </div>
   </header>
   <main>
     <section class="service" aria-label="Nginx 服务">
@@ -64,6 +69,7 @@ app.innerHTML = `
 
 const list = document.querySelector<HTMLDivElement>('#sites')!
 const add = document.querySelector<HTMLButtonElement>('#add')!
+const updateButton = document.querySelector<HTMLButtonElement>('#update')!
 const serviceAction = document.querySelector<HTMLButtonElement>('#service-action')!
 const serviceStatus = document.querySelector<HTMLElement>('#service-status')!
 const serviceDescription = document.querySelector<HTMLElement>('#service-description')!
@@ -87,6 +93,89 @@ function escapeHtml(value: string) {
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error)
+}
+
+function formatBytes(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
+  const units = ['B', 'KB', 'MB', 'GB']
+  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
+  return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`
+}
+
+async function updateDialog(update: Update) {
+  let total = 0
+  let downloaded = 0
+  let installing = false
+  showDialog('compact', `${dialogHeader('发现新版本', `当前 ${update.currentVersion} → 新版本 ${update.version}`)}
+    <div class="dialog-body form-stack">
+      <div class="update-summary"><strong>LocalDevBridge v${escapeHtml(update.version)}</strong>${update.date ? `<span>${escapeHtml(update.date)}</span>` : ''}</div>
+      ${update.body ? `<pre class="release-notes">${escapeHtml(update.body)}</pre>` : '<p class="hint">该版本没有提供更新说明。</p>'}
+      <div class="update-progress" data-progress hidden><span><i data-bar></i></span><code data-progress-text>准备下载…</code></div>
+      <p class="error" data-error role="alert" hidden></p>
+    </div>
+    <div class="dialog-footer"><button type="button" class="button secondary" data-later>稍后</button><button class="button primary" data-install data-auto-focus>下载并安装</button></div>`, () => { if (!installing) dialog.close() })
+  const install = dialog.querySelector<HTMLButtonElement>('[data-install]')!
+  const progress = dialog.querySelector<HTMLElement>('[data-progress]')!
+  const bar = dialog.querySelector<HTMLElement>('[data-bar]')!
+  const progressText = dialog.querySelector<HTMLElement>('[data-progress-text]')!
+  dialog.querySelector('[data-later]')?.addEventListener('click', () => {
+    void update.close()
+    dialog.close()
+  })
+  install.addEventListener('click', async () => {
+    if (installing) return
+    installing = true
+    dialogError('')
+    progress.hidden = false
+    dialogBusy(true)
+    install.textContent = '正在下载…'
+    try {
+      await update.download(event => {
+        if (event.event === 'Started') {
+          total = event.data.contentLength ?? 0
+          progressText.textContent = `已下载 0 / ${formatBytes(total)}`
+        }
+        if (event.event === 'Progress') {
+          downloaded += event.data.chunkLength
+          const percent = total ? Math.min(100, Math.round(downloaded / total * 100)) : 0
+          bar.style.width = `${percent}%`
+          progressText.textContent = total
+            ? `${formatBytes(downloaded)} / ${formatBytes(total)} · ${percent}%`
+            : `已下载 ${formatBytes(downloaded)}`
+        }
+        if (event.event === 'Finished') {
+          bar.style.width = '100%'
+          progressText.textContent = '下载完成，正在安装…'
+        }
+      })
+      install.textContent = '正在安装…'
+      await update.install()
+      dialog.close()
+      notice('更新已安装，正在重启…')
+      await relaunch()
+    } catch (error) {
+      installing = false
+      dialogError(errorText(error))
+      install.textContent = '重试安装'
+      dialogBusy(false)
+    }
+  })
+}
+
+async function checkUpdate() {
+  if (updateButton.disabled) return
+  updateButton.disabled = true
+  updateButton.textContent = '检查中…'
+  try {
+    const update = await check()
+    if (update) await updateDialog(update)
+    else notice('当前已是最新版本')
+  } catch (error) {
+    notice(errorText(error), true)
+  } finally {
+    updateButton.disabled = false
+    updateButton.textContent = '检查更新'
+  }
 }
 
 function host(site: Site) {
@@ -702,6 +791,7 @@ dialog.addEventListener('close', () => {
 })
 
 add.addEventListener('click', () => void pickFolder())
+updateButton.addEventListener('click', () => void checkUpdate())
 serviceAction.addEventListener('click', () => void toggleService(!data?.running))
 render()
 void refresh()

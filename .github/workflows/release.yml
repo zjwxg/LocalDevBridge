@@ -18,15 +18,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Ensure release exists
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $tag = $env:GITHUB_REF_NAME
-          if (-not (gh release view $tag 2>$null)) {
-            gh release create $tag --title "$tag" --generate-notes
-          }
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -47,24 +38,21 @@ jobs:
           }
           if (!$manifestTool) { throw 'Unable to find mt.exe from the Windows SDK.' }
           .\scripts\prepare-windows.ps1 -ManifestTool $manifestTool.FullName
-      - run: npm run tauri -- build --bundles nsis,msi
-      - uses: softprops/action-gh-release@v2
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
-          files: |
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
+          tagName: v__VERSION__
+          releaseName: LocalDevBridge v__VERSION__
+          releaseDraft: false
+          updaterJsonPreferNsis: true
+          args: --bundles nsis,msi
 
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Ensure release exists
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes
-          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -76,24 +64,21 @@ jobs:
         run: brew install openssl@3 pcre zlib
       - run: npm ci
       - run: bash scripts/prepare-nginx-unix.sh
-      - run: npm run tauri -- build --bundles app,dmg
-      - uses: softprops/action-gh-release@v2
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
-          files: |
-            src-tauri/target/release/bundle/dmg/*.dmg
-            src-tauri/target/release/bundle/macos/*.app
+          tagName: v__VERSION__
+          releaseName: LocalDevBridge v__VERSION__
+          releaseDraft: false
+          uploadUpdaterJson: false
+          args: --bundles app,dmg
 
   linux:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Ensure release exists
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes
-          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -116,9 +101,13 @@ jobs:
             zlib1g-dev
       - run: npm ci
       - run: bash scripts/prepare-nginx-unix.sh
-      - run: npm run tauri -- build --bundles deb,appimage
-      - uses: softprops/action-gh-release@v2
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
-          files: |
-            src-tauri/target/release/bundle/deb/*.deb
-            src-tauri/target/release/bundle/appimage/*.AppImage
+          tagName: v__VERSION__
+          releaseName: LocalDevBridge v__VERSION__
+          releaseDraft: false
+          uploadUpdaterJson: false
+          args: --bundles deb,appimage

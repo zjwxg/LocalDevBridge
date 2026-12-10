@@ -231,6 +231,14 @@ textarea { resize: vertical; min-height: 83px; }
 .folder-path code, .address-preview { display: block; min-width: 0; padding: 8px 9px; font-weight: 400; font-size: 12px; background: #f1f3ef; border: 1px solid #e7ebe4; border-radius: 7px; }
 .folder-path code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .address-preview { width: fit-content; overflow-wrap: anywhere; color: #2a4886; }
+.toolbar-actions { display: flex; align-items: center; gap: 9px; }
+.update-summary { display: grid; gap: 4px; }
+.update-summary span { color: var(--muted); font-size: 12px; font-weight: 400; }
+.release-notes { max-height: 160px; overflow: auto; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #f2f4f0; color: var(--text); font-size: 12px; font-weight: 400; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.update-progress { display: grid; gap: 7px; }
+.update-progress > span { height: 7px; overflow: hidden; border-radius: 99px; background: #e4e9e2; }
+.update-progress i { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--action); transition: width 160ms ease; }
+.update-progress code { color: var(--muted); font-size: 12px; }
 .host-field { display: flex; align-items: center; min-width: 0; gap: 4px; }
 .host-field input { flex: 1; }
 .host-field span { flex: none; color: var(--muted); font-weight: 500; }

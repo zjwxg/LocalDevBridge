@@ -164,6 +164,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             app.manage(Backend(Mutex::new(initialize(app.handle()))));
             let show_item = MenuItem::with_id(app, "show", "打开主窗口", true, None::<&str>)?;

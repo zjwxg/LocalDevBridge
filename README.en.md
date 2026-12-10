@@ -7,7 +7,7 @@ LocalDevBridge lets backend developers test their APIs through the frontend in a
 - **Frontend development** continues on the existing development server, such as Vite, with hot reload.
 - **Backend integration testing** uses the imported build. To test frontend changes, rebuild the frontend and select **更新 dist** (Update dist) in the site menu.
 
-`v0.1.2` provides installers for **Windows x64**, **macOS Apple Silicon (arm64)**, and **Linux x64**. Windows 10 22H2 has been verified at runtime. The macOS and Linux packages pass CI builds but have not yet been manually verified at runtime.
+`v0.1.3` provides installers for **Windows x64**, **macOS Apple Silicon (arm64)**, and **Linux x64**, with in-app updates added. Windows 10 22H2 has been verified at runtime. The macOS and Linux packages pass CI builds but have not yet been manually verified at runtime.
 
 | Platform | Recommended asset | Other assets |
 | --- | --- | --- |
@@ -30,6 +30,8 @@ The app's controls are labeled in Chinese. The steps below include the labels as
 Use **修改域名** (Change host) in the site menu to replace `site-<random>` in `http://site-<random>.localhost:<port>/` with a memorable name, such as `http://crm.localhost:18081/`. Enter only the part before `.localhost`; letters, digits, and hyphens are allowed, and the name must be unique across sites. The port stays unchanged and the old address stops working.
 
 The service button in the main window starts or stops Nginx for all sites. The **启用** (Enable) and **停用** (Disable) controls apply to the selected site. Closing the main window keeps the app running in the system tray. Select **退出并停止 Nginx** (Quit and stop Nginx) from the tray menu to exit and stop the service.
+
+Use **检查更新** (Check for updates) at the top of the window to fetch the signed latest release from GitHub Releases. When a newer version is available, you can review the notes, follow download progress, and install it directly; the installer verifies the signature. On macOS and Linux the app restarts automatically after installation.
 
 ## Site Settings
 
