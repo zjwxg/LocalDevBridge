@@ -11,7 +11,7 @@ LocalDevBridge（本地联调桥）让后端开发者通过前端页面验证本
 
 | 平台 | 推荐资产 | 其他资产 |
 | --- | --- | --- |
-| Windows x64 | `LocalDevBridge_<版本>_x64-setup.exe` | `LocalDevBridge_<版本>_x64_en-US.msi`、`LocalDevBridge_<版本>_x64-portable.zip` |
+| Windows x64 | `LocalDevBridge_<版本>_x64-setup.exe` | `LocalDevBridge_<版本>_x64_en-US.msi` |
 | macOS Apple Silicon | `LocalDevBridge_<版本>_aarch64.dmg` | — |
 | Linux x64 | `LocalDevBridge_<版本>_amd64.deb` | `LocalDevBridge_<版本>_amd64.AppImage` |
 

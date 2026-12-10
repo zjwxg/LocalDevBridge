@@ -11,7 +11,7 @@ LocalDevBridge lets backend developers test their APIs through the frontend in a
 
 | Platform | Recommended asset | Other assets |
 | --- | --- | --- |
-| Windows x64 | `LocalDevBridge_<version>_x64-setup.exe` | `LocalDevBridge_<version>_x64_en-US.msi`, `LocalDevBridge_<version>_x64-portable.zip` |
+| Windows x64 | `LocalDevBridge_<version>_x64-setup.exe` | `LocalDevBridge_<version>_x64_en-US.msi` |
 | macOS Apple Silicon | `LocalDevBridge_<version>_aarch64.dmg` | — |
 | Linux x64 | `LocalDevBridge_<version>_amd64.deb` | `LocalDevBridge_<version>_amd64.AppImage` |
 
