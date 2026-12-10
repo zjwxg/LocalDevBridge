@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fmt::Write,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{SocketAddr, ToSocketAddrs},
     sync::mpsc,
     thread,
@@ -11,16 +11,95 @@ use url::{Host, Position, Url};
 use uuid::Uuid;
 
 pub type AppResult<T> = Result<T, String>;
-pub const DEFAULT_API_PATH: &str = "/api/";
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "StoredSettings")]
 pub struct Settings {
     pub port: u16,
     pub history: bool,
-    pub api_path: String,
-    pub api_target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy_base: Option<String>,
+    pub proxy_rules: Vec<ProxyRule>,
+    pub fallback_target: Option<String>,
     pub snippet: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyRule {
+    pub path: String,
+    pub target: String,
+    pub strip_prefix: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSettings {
+    port: u16,
+    history: bool,
+    proxy_base: Option<String>,
+    proxy_rules: Option<Vec<ProxyRule>>,
+    fallback_target: Option<String>,
+    #[serde(default)]
+    api_path: String,
+    #[serde(default)]
+    api_target: String,
+    snippet: String,
+}
+
+impl From<StoredSettings> for Settings {
+    fn from(stored: StoredSettings) -> Self {
+        let proxy_rules = stored.proxy_rules.unwrap_or_else(|| {
+            let target = stored.api_target.trim();
+            if target.is_empty() {
+                return Vec::new();
+            }
+            let path = match stored.api_path.trim() {
+                "" => "/api/",
+                path => path,
+            };
+            vec![ProxyRule {
+                path: normalize_proxy_path(path).unwrap_or_else(|_| path.to_owned()),
+                target: target.to_owned(),
+                strip_prefix: target.ends_with('/')
+                    || Url::parse(target).is_ok_and(|url| url.path() != "/"),
+            }]
+        });
+        Self {
+            port: stored.port,
+            history: stored.history,
+            proxy_base: stored.proxy_base,
+            proxy_rules,
+            fallback_target: stored.fallback_target,
+            snippet: stored.snippet,
+        }
+    }
+}
+
+impl Settings {
+    pub fn normalize_proxies(&mut self) -> AppResult<()> {
+        if let Some(base) = &mut self.proxy_base {
+            let url = parse_target(base.trim(), false).map_err(|error| format!("后端地址：{error}"))?;
+            *base = url[..Position::BeforePath].to_owned();
+        }
+        let mut paths = HashSet::new();
+        for (index, rule) in self.proxy_rules.iter_mut().enumerate() {
+            let number = index + 1;
+            rule.path = normalize_proxy_path(&rule.path)
+                .map_err(|error| format!("代理规则 {number}：{error}"))?;
+            if !paths.insert(rule.path.clone()) {
+                return Err(format!("代理规则 {number} 的匹配路径 {} 已存在。", rule.path));
+            }
+            rule.target = rule.target.trim().to_owned();
+            parse_target(&rule.target, rule.strip_prefix)
+                .map_err(|error| format!("代理规则 {number}：{error}"))?;
+        }
+        if let Some(target) = &mut self.fallback_target {
+            *target = target.trim().to_owned();
+            parse_target(target, false)
+                .map_err(|error| format!("静态未命中转发：{error}"))?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -71,17 +150,17 @@ pub fn site_host(site: &Site) -> String {
     }
 }
 
-pub fn normalize_api_path(value: &str) -> AppResult<String> {
+fn normalize_proxy_path(value: &str) -> AppResult<String> {
     let path = value.trim();
     if path.is_empty() {
-        return Ok(DEFAULT_API_PATH.into());
+        return Err("请填写匹配路径，或使用下方的静态未命中转发。".into());
     }
     if path == "/"
         || path.contains("//")
         || path.split('/').any(|part| part == "." || part == "..")
         || !path.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
     {
-        return Err("请输入有效的 API 路径前缀，例如 /api/ 或 /service/v1/。".into());
+        return Err("请输入有效的路径前缀，例如 /api/ 或 /service/v1/。".into());
     }
     Ok(format!("/{}/", path.trim_matches('/')))
 }
@@ -100,8 +179,9 @@ mod tests {
             settings: Settings {
                 port: 18081,
                 history: false,
-                api_path: "/api/".into(),
-                api_target: String::new(),
+                proxy_base: None,
+                proxy_rules: Vec::new(),
+                fallback_target: None,
                 snippet: String::new(),
             },
         }
@@ -128,31 +208,119 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_blank_and_shorthand_api_paths() {
-        for path in ["", "  ", "api", "/api", "api/", "/api/"] {
-            assert_eq!(normalize_api_path(path).unwrap(), DEFAULT_API_PATH);
+    fn normalizes_shorthand_paths_without_defaulting_blank() {
+        for path in ["api", "/api", "api/", "/api/"] {
+            assert_eq!(normalize_proxy_path(path).unwrap(), "/api/");
         }
-        assert_eq!(normalize_api_path(" service/v1.2 ").unwrap(), "/service/v1.2/");
-        for path in ["/", "api//v1", "api/../v1", "./api", "https://example.com", "api?test", "api;"] {
-            assert!(normalize_api_path(path).is_err(), "accepted {path}");
+        assert_eq!(normalize_proxy_path(" service/v1.2 ").unwrap(), "/service/v1.2/");
+        for path in ["", "  ", "/", "api//v1", "api/../v1", "./api", "https://example.com", "api?test", "api;"] {
+            assert!(normalize_proxy_path(path).is_err(), "accepted {path}");
         }
     }
 
     #[test]
-    fn renders_normalized_api_prefix_for_matching_and_rewriting() {
+    fn migrates_legacy_targets_and_preserves_explicit_empty_rules() {
         let mut site = site("crm");
-        site.settings.api_path.clear();
-        site.settings.api_target = "http://127.0.0.1:6601".into();
-        let config = preview(&site, "/__probe", "token").unwrap();
-        assert!(config.contains("location ^~ /api/ {"));
-        assert!(config.contains("proxy_pass http://127.0.0.1:6601;"));
-        assert!(!config.contains("rewrite "));
+        for (target, strip_prefix, rewrite) in [
+            ("http://127.0.0.1:6601", false, ""),
+            ("http://127.0.0.1:6601/", true, r#"rewrite "^/api/(.*)$" "/$1" break;"#),
+            ("http://127.0.0.1:6601/backend/", true, r#"rewrite "^/api/(.*)$" "/backend/$1" break;"#),
+        ] {
+            site.settings = serde_json::from_value(serde_json::json!({
+                "port": 18081, "history": false, "snippet": "", "apiPath": "", "apiTarget": target,
+            })).unwrap();
+            let rule = &site.settings.proxy_rules[0];
+            assert_eq!(rule.path, "/api/");
+            assert_eq!(rule.strip_prefix, strip_prefix);
+            let config = preview(&site, "/__probe", "token").unwrap();
+            assert!(config.contains("location ^~ /api/ {"));
+            assert!(config.contains("proxy_pass http://127.0.0.1:6601;"));
+            if strip_prefix {
+                assert!(config.contains(rewrite));
+            } else {
+                assert!(!config.contains("rewrite "));
+            }
+            let saved = serde_json::to_vec(&site.settings).unwrap();
+            assert_eq!(serde_json::from_slice::<Settings>(&saved).unwrap(), site.settings);
+        }
+        for legacy_or_empty in [
+            serde_json::json!({ "apiPath": "/api/", "apiTarget": "" }),
+            serde_json::json!({ "apiPath": "/api/", "apiTarget": "http://localhost:3000", "proxyRules": [] }),
+        ] {
+            let mut fields = serde_json::json!({ "port": 18081, "history": false, "snippet": "" });
+            fields.as_object_mut().unwrap().extend(legacy_or_empty.as_object().unwrap().clone());
+            let settings: Settings = serde_json::from_value(fields).unwrap();
+            assert!(settings.proxy_rules.is_empty());
+            assert!(settings.fallback_target.is_none());
+        }
+    }
 
-        site.settings.api_path = "service/v1.2".into();
-        site.settings.api_target = "http://127.0.0.1:6601/backend/".into();
+    #[test]
+    fn renders_strip_keep_and_static_fallback_independently() {
+        let mut site = site("crm");
+        site.settings.proxy_rules = vec![
+            ProxyRule { path: "service/v1.2".into(), target: "http://localhost:6601/backend/".into(), strip_prefix: true },
+            ProxyRule { path: "video/media".into(), target: "http://localhost:6602/".into(), strip_prefix: false },
+        ];
+        site.settings.fallback_target = Some("http://localhost:6603".into());
+        site.settings.history = true;
         let config = preview(&site, "/__probe", "token").unwrap();
         assert!(config.contains("location ^~ /service/v1.2/ {"));
         assert!(config.contains(r#"rewrite "^/service/v1\.2/(.*)$" "/backend/$1" break;"#));
+        assert!(config.contains("proxy_pass http://127.0.0.1:6601;"));
+        assert!(config.contains("location ^~ /video/media/ {"));
+        assert!(config.contains("proxy_pass http://127.0.0.1:6602;"));
+        assert!(config.contains("location @static_miss {"));
+        assert!(config.contains("try_files $uri $uri/ @static_miss;"));
+        assert!(config.contains("proxy_pass http://127.0.0.1:6603;"));
+        assert!(config.contains("if ($localdevbridge_spa_navigation) { rewrite ^ /index.html last; }"));
+        assert_eq!(config.matches("if ($localwebserver_origin_allowed = 0)").count(), 3);
+        assert_eq!(config.matches("proxy_buffering off;").count(), 3);
+
+        site.settings.proxy_rules.clear();
+        site.settings.history = false;
+        let config = preview(&site, "/__probe", "token").unwrap();
+        assert!(!config.contains("/api/"));
+        assert!(!config.contains("rewrite "));
+        assert!(config.contains("set $localwebserver_origin_allowed 0;"));
+    }
+
+    #[test]
+    fn rejects_duplicate_normalized_paths_and_invalid_keep_targets() {
+        let mut site = site("crm");
+        let rule = ProxyRule { path: "api".into(), target: "http://localhost:6601".into(), strip_prefix: false };
+        site.settings.proxy_rules = vec![rule.clone(), ProxyRule { path: "/api/".into(), ..rule }];
+        let error = preview(&site, "/__probe", "token").unwrap_err();
+        assert!(error.contains("代理规则 2"));
+        assert!(error.contains("已存在"));
+        site.settings.proxy_rules.clear();
+        for target in ["", "http://localhost:6601/backend/"] {
+            site.settings.fallback_target = Some(target.into());
+            assert!(preview(&site, "/__probe", "token").unwrap_err().contains("静态未命中转发"));
+        }
+    }
+
+    #[test]
+    fn caches_dns_per_site_host_and_port() {
+        let mut site = site("crm");
+        let id = site.id;
+        site.settings.proxy_rules = vec![
+            ProxyRule { path: "/api/".into(), target: "http://api.test:6601".into(), strip_prefix: false },
+            ProxyRule { path: "/api/other/".into(), target: "http://api.test:6602".into(), strip_prefix: false },
+            ProxyRule { path: "/video/".into(), target: "http://video.test:6601".into(), strip_prefix: false },
+        ];
+        site.settings.fallback_target = Some("http://api.test:6601".into());
+        let previous = Upstreams::from([
+            ((id, "api.test".into(), 6601), Some("127.0.0.2:6601".parse().unwrap())),
+            ((id, "api.test".into(), 6602), Some("127.0.0.3:6602".parse().unwrap())),
+            ((id, "video.test".into(), 6601), None),
+        ]);
+        let registry = Registry { sites: vec![site] };
+        let (config, _, next) = render(&registry, "/__probe", Uuid::nil(), None, &previous, None).unwrap();
+        assert_eq!(config.matches("proxy_pass http://127.0.0.2:6601;").count(), 2);
+        assert!(config.contains("proxy_pass http://127.0.0.3:6602;"));
+        assert_eq!(config.matches("return 502").count(), 1);
+        assert_eq!(next, previous);
     }
 }
 
@@ -167,14 +335,7 @@ pub struct Route {
     pub token: String,
 }
 
-#[derive(Clone)]
-pub struct Upstream {
-    host: String,
-    port: u16,
-    address: Option<SocketAddr>,
-}
-
-pub type Upstreams = HashMap<Uuid, Upstream>;
+pub type Upstreams = HashMap<(Uuid, String, u16), Option<SocketAddr>>;
 
 struct Resolution<'a> {
     previous: &'a Upstreams,
@@ -183,15 +344,13 @@ struct Resolution<'a> {
 }
 
 impl Resolution<'_> {
-    fn address(self, id: Uuid, host: &str, port: u16) -> Option<SocketAddr> {
-        let cached = self.previous.get(&id)
-            .filter(|upstream| upstream.host == host && upstream.port == port);
-        let address = match cached {
-            Some(upstream) if !self.refresh => upstream.address,
-            _ => resolve_first(host, port).or_else(|| cached.and_then(|upstream| upstream.address)),
-        };
-        self.next.insert(id, Upstream { host: host.to_owned(), port, address });
-        address
+    fn address(&mut self, id: Uuid, host: &str, port: u16) -> Option<SocketAddr> {
+        let key = (id, host.to_owned(), port);
+        let cached = self.previous.get(&key).copied();
+        *self.next.entry(key).or_insert_with(|| match cached {
+            Some(address) if !self.refresh => address,
+            _ => resolve_first(host, port).or_else(|| cached.flatten()),
+        })
     }
 }
 
@@ -199,11 +358,12 @@ pub fn preview(site: &Site, probe_path: &str, signature: &str) -> AppResult<Stri
     render_site(site, probe_path, signature, None)
 }
 
-fn render_site(site: &Site, probe_path: &str, signature: &str, resolution: Option<Resolution<'_>>) -> AppResult<String> {
-    let settings = &site.settings;
+fn render_site(site: &Site, probe_path: &str, signature: &str, mut resolution: Option<Resolution<'_>>) -> AppResult<String> {
+    let mut settings = site.settings.clone();
     if settings.port < 1024 {
         return Err("端口必须在 1024 到 65535 之间。".into());
     }
+    settings.normalize_proxies()?;
     let extra = snippet(&settings.snippet)?;
     let host = site_host(site);
     let port = settings.port;
@@ -211,52 +371,33 @@ fn render_site(site: &Site, probe_path: &str, signature: &str, resolution: Optio
         "server {{\n    listen 127.0.0.1:{port};\n    server_name {host};\n    if ($http_host != \"{host}:{port}\") {{ return 421; }}\n    root sites/{}/{};\n    index index.html;\n\n",
         site.id, site.version
     );
-    if !settings.api_target.trim().is_empty() {
-        let path = normalize_api_path(&settings.api_path)?;
-        let url = Url::parse(settings.api_target.trim())
-            .map_err(|_| "请输入有效的 HTTP 或 HTTPS 转发地址。")?;
-        let target = url.as_str();
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || !target.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || b":/.-_[]%~".contains(&byte)
-            })
-        {
-            return Err("转发地址仅支持 HTTP/HTTPS 主机、端口和路径。".into());
-        }
-        let authority = &url[Position::BeforeHost..Position::AfterPort];
-        let upstream_host = url.host_str().unwrap();
-        let upstream_port = url.port_or_known_default().unwrap();
-        let endpoint = match (url.host(), resolution) {
-            (Some(Host::Domain("localhost")), _) => Some(format!("{}://127.0.0.1:{upstream_port}", url.scheme())),
-            (Some(Host::Domain(domain)), Some(resolution)) => resolution.address(site.id, domain, upstream_port)
-                .map(|address| format!("{}://{address}", url.scheme())),
-            _ => Some(url[..Position::BeforePath].to_owned()),
-        };
-        let origin = format!("http://{host}:{port}");
-        writeln!(conf, "    location ^~ {path} {{\n        if ($localwebserver_origin_allowed = 0) {{ return 403; }}").unwrap();
-        if let Some(endpoint) = endpoint {
-            writeln!(conf, "        proxy_set_header Host \"{authority}\";").unwrap();
-            if url.scheme() == "https" {
-                writeln!(conf, "        proxy_ssl_server_name on;\n        proxy_ssl_name \"{upstream_host}\";\n        proxy_ssl_verify on;\n        proxy_ssl_trusted_certificate conf/cacert.pem;").unwrap();
-            }
-            if url.path() != "/" || settings.api_target.trim().ends_with('/') {
-                let pattern = path.replace('.', "\\.");
-                let base = url.path().trim_end_matches('/');
-                writeln!(conf, "        rewrite \"^{pattern}(.*)$\" \"{base}/$1\" break;").unwrap();
-            }
-            writeln!(conf, "        proxy_pass {endpoint};").unwrap();
-        } else {
-            writeln!(conf, "        return 502 \"Upstream DNS unavailable. Restart Nginx or save this site again after the hostname resolves.\";").unwrap();
-        }
-        conf.push_str("    }\n\n");
+    let origin = format!("http://{host}:{port}");
+    if !settings.proxy_rules.is_empty() || settings.fallback_target.is_some() {
         writeln!(conf, "    set $localwebserver_origin_allowed 0;\n    if ($http_sec_fetch_site = same-origin) {{ set $localwebserver_origin_allowed 1; }}\n    if ($http_origin = \"{origin}\") {{ set $localwebserver_origin_allowed 1; }}\n    if ($http_sec_fetch_site ~ ^(same-site|cross-site)$) {{ set $localwebserver_origin_allowed 0; }}\n").unwrap();
     }
-    let fallback = if settings.history { "/index.html" } else { "=404" };
+    for rule in &settings.proxy_rules {
+        writeln!(conf, "    location ^~ {} {{", rule.path).unwrap();
+        let url = parse_target(&rule.target, rule.strip_prefix)?;
+        write_proxy(&mut conf, site.id, &origin, &url, rule.strip_prefix.then_some(rule.path.as_str()), resolution.as_mut());
+        conf.push_str("    }\n\n");
+    }
+    let fallback = if let Some(target) = &settings.fallback_target {
+        conf.push_str("    location @static_miss {\n");
+        if settings.history {
+            conf.push_str("        if ($localdevbridge_spa_navigation) { rewrite ^ /index.html last; }\n");
+        }
+        let url = parse_target(target, false)?;
+        write_proxy(&mut conf, site.id, &origin, &url, None, resolution.as_mut());
+        conf.push_str("    }\n\n");
+        if settings.history {
+            conf.push_str("    location = /index.html { try_files /index.html =404; }\n\n");
+        }
+        "@static_miss"
+    } else if settings.history {
+        "/index.html"
+    } else {
+        "=404"
+    };
     write!(
         conf,
         "    location = {probe_path} {{\n        if (!-f $document_root/index.html) {{ return 404; }}\n        return 200 \"{signature}\";\n    }}\n\n    location / {{\n        try_files $uri $uri/ {fallback};\n    }}\n"
@@ -268,6 +409,62 @@ fn render_site(site: &Site, probe_path: &str, signature: &str, resolution: Optio
     }
     conf.push_str("}\n");
     Ok(conf)
+}
+
+fn parse_target(target: &str, allow_path: bool) -> AppResult<Url> {
+    let url = Url::parse(target).map_err(|_| "请填写有效的 HTTP 或 HTTPS 转发地址。")?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.as_str().bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || b":/.-_[]%~".contains(&byte)
+        })
+    {
+        return Err("转发地址仅支持 HTTP/HTTPS 主机、端口和路径。".into());
+    }
+    if !allow_path && url.path() != "/" {
+        return Err("保留原路径时，转发地址只需填写到主机和端口。".into());
+    }
+    Ok(url)
+}
+
+fn write_proxy(
+    conf: &mut String,
+    id: Uuid,
+    origin: &str,
+    url: &Url,
+    strip: Option<&str>,
+    resolution: Option<&mut Resolution<'_>>,
+) {
+    conf.push_str("        if ($localwebserver_origin_allowed = 0) { return 403; }\n");
+    let authority = &url[Position::BeforeHost..Position::AfterPort];
+    let upstream_host = url.host_str().unwrap();
+    let upstream_port = url.port_or_known_default().unwrap();
+    let upstream_origin = &url[..Position::BeforePath];
+    let endpoint = match (url.host(), resolution) {
+        (Some(Host::Domain("localhost")), _) => Some(format!("{}://127.0.0.1:{upstream_port}", url.scheme())),
+        (Some(Host::Domain(domain)), Some(resolution)) => resolution.address(id, domain, upstream_port)
+            .map(|address| format!("{}://{address}", url.scheme())),
+        _ => Some(upstream_origin.to_owned()),
+    };
+    let Some(endpoint) = endpoint else {
+        conf.push_str("        return 502 \"Upstream DNS unavailable. Restart Nginx or save this site again after the hostname resolves.\";\n");
+        return;
+    };
+    writeln!(conf, "        proxy_set_header Host \"{authority}\";\n        set $localdevbridge_proxy_origin $http_origin;\n        if ($http_origin = \"{origin}\") {{ set $localdevbridge_proxy_origin \"{upstream_origin}\"; }}\n        proxy_set_header Origin $localdevbridge_proxy_origin;").unwrap();
+    conf.push_str("        proxy_http_version 1.1;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection $localdevbridge_proxy_connection;\n        proxy_buffering off;\n        proxy_read_timeout 1h;\n");
+    if url.scheme() == "https" {
+        writeln!(conf, "        proxy_ssl_server_name on;\n        proxy_ssl_name \"{upstream_host}\";\n        proxy_ssl_verify on;\n        proxy_ssl_trusted_certificate conf/cacert.pem;").unwrap();
+    }
+    if let Some(path) = strip {
+        let pattern = path.replace('.', "\\.");
+        let base = url.path().trim_end_matches('/');
+        writeln!(conf, "        rewrite \"^{pattern}(.*)$\" \"{base}/$1\" break;").unwrap();
+    }
+    writeln!(conf, "        proxy_pass {endpoint};").unwrap();
 }
 
 fn resolve_first(domain: &str, port: u16) -> Option<SocketAddr> {
@@ -342,7 +539,7 @@ pub fn render(
     refresh: Option<Uuid>,
 ) -> AppResult<(String, Vec<Route>, Upstreams)> {
     let mut content = String::from(
-        "daemon off;\nworker_processes 1;\nworker_shutdown_timeout 2s;\nerror_log logs/error.log notice;\npid logs/nginx.pid;\nevents { worker_connections 256; }\nhttp {\n    include mime.types;\n    default_type application/octet-stream;\n    access_log off;\n",
+        "daemon off;\nworker_processes 1;\nworker_shutdown_timeout 2s;\nerror_log logs/error.log notice;\npid logs/nginx.pid;\nevents { worker_connections 256; }\nhttp {\n    include mime.types;\n    default_type application/octet-stream;\n    access_log off;\n    map $http_upgrade $localdevbridge_proxy_connection {\n        default upgrade;\n        '' close;\n    }\n    map \"$request_method:$http_sec_fetch_mode:$http_accept\" $localdevbridge_spa_navigation {\n        default 0;\n        \"~^(GET|HEAD):navigate:\" 1;\n        \"~*^(GET|HEAD)::.*text/html\" 1;\n    }\n",
     );
     let mut routes = Vec::new();
     let mut next = Upstreams::new();

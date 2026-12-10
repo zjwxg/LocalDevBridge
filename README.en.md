@@ -7,7 +7,7 @@ LocalDevBridge lets backend developers test their APIs through the frontend in a
 - **Frontend development** continues on the existing development server, such as Vite, with hot reload.
 - **Backend integration testing** uses the imported build. To test frontend changes, rebuild the frontend and select **更新 dist** (Update dist) in the site menu.
 
-`v0.1.5` provides installers for **Windows x64**, **macOS Apple Silicon (arm64)**, and **Linux x64**. It simplifies API proxy setup and refreshes the site card immediately after a domain change. See the [release notes](.github/release-notes/v0.1.5.md).
+`v0.1.6` provides installers for **Windows x64**, **macOS Apple Silicon (arm64)**, and **Linux x64**. It supports multiple proxy rules per site. See the [release notes](.github/release-notes/v0.1.6.md).
 
 | Platform | Recommended asset | Other assets |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ The app's controls are labeled in Chinese. The steps below include the labels as
 
 1. Download the installer for your platform from [GitHub Releases](https://github.com/zjwxg/LocalDevBridge/releases) and install it. The installer includes Nginx. You can also [build from source](#build-from-source).
 2. Select **导入 dist** (Import dist) or drag the build folder into the window, then name the site. The folder must contain `index.html` at its root.
-3. Start the backend. In the site menu, open **配置 → 常用设置** (Settings → General), fill in **API 转发地址** (API upstream URL), then select **保存并应用** (Save and apply). Set **API 路径** (API path) if you need a custom prefix. See [API Proxy](#api-proxy) for examples.
+3. Start the backend. Open **配置 → 常用设置** (Settings → General), enter the backend URL, and expand **路径规则** (Path rules) if needed. Select **保存并应用** (Save and apply). See [API Proxy](#api-proxy) for examples.
 4. Select **启动 Nginx** (Start Nginx), then open the URL on the site card and test the API by using the page in your browser. Each site has its own `.localhost` URL, accessible only from the computer running LocalDevBridge.
 5. When you receive a new build, select **更新 dist** (Update dist) in the site menu. This replaces the managed copy and keeps the site URL and settings.
 
@@ -42,22 +42,23 @@ Open **配置** (Settings) from a site's menu to set its local port, History fal
 
 ### API Proxy
 
-Use a same-origin request path in the frontend, such as `fetch('/api/users')`. Enter the backend URL in **API 转发地址** (API upstream URL). When **API 路径** (API path) is blank, the proxy uses `/api/`. The proxy handles requests whose paths start with the configured prefix.
+When upgrading from a version with a single proxy rule, existing rules migrate automatically and keep their original path handling.
+
+Use a same-origin request path in the frontend, such as `fetch('/api/users')`. With only **后端地址** (Backend URL) filled in, requests that miss static files or directories are forwarded with their original paths and query parameters. For a static preview, leave both the backend URL and path rules empty.
 
 For a backend on the same computer, use its listening port with a URL such as `http://127.0.0.1:3000`. For a backend on another computer, use that computer's LAN IP and port, such as `http://192.168.1.116:9999`. The backend must listen on an address reachable over the LAN, and the computer running LocalDevBridge must be able to reach that port.
 
 Same-origin paths let the browser send requests to the site without making cross-origin requests to the backend. An absolute backend URL embedded in the build bypasses the proxy and may trigger CORS restrictions. To use the proxy, switch the frontend to same-origin request paths, rebuild, and update the site's `dist`. Your frontend development server uses its own URL and proxy settings.
 
-A path or trailing slash in the upstream URL determines how the proxy handles the `/api/` prefix.
+To limit which requests are forwarded or change their paths, open **路径规则** (Path rules) and map the frontend prefix to the corresponding backend prefix. The longest matching prefix wins. Rules share the backend URL by default, and each rule can override it. With `http://127.0.0.1:3000` as the backend URL, use one of these mappings.
 
-| API upstream URL | Where `/api/users` is forwarded |
-| --- | --- |
-| `http://127.0.0.1:3000` | `http://127.0.0.1:3000/api/users` |
-| `http://192.168.1.116:9999` | `http://192.168.1.116:9999/api/users` |
-| `http://192.168.1.116:9999/` | `http://192.168.1.116:9999/users` |
-| `http://192.168.1.116:9999/v1/` | `http://192.168.1.116:9999/v1/users` |
+| Frontend path | Backend path | Where `/api/users` is forwarded |
+| --- | --- | --- |
+| `/api/` | Blank or `/api/` | `http://127.0.0.1:3000/api/users` |
+| `/api/` | `/` | `http://127.0.0.1:3000/users` |
+| `/api/` | `/v1/` | `http://127.0.0.1:3000/v1/users` |
 
-Enter `api`, `/api`, or `/api/` as the API path. All three are saved as `/api/`. Leave the API upstream URL blank to disable proxying. The upstream URL accepts HTTP or HTTPS with an optional port and path. It excludes usernames, passwords, query strings, and fragments.
+With path rules, you can enable **未匹配的请求也转发** (Also forward unmatched requests). With History fallback also enabled, page navigations that miss both the rules and static files receive `index.html`, and the remaining requests go to the backend.
 
 ## Troubleshooting
 

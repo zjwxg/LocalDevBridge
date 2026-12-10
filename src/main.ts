@@ -5,13 +5,15 @@ import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { open } from '@tauri-apps/plugin-dialog'
 import { check, type Update } from '@tauri-apps/plugin-updater'
 import { relaunch } from '@tauri-apps/plugin-process'
+import { applyProxySettings, showProxySettings, type PathMapping, type ProxyRule } from './proxy-settings'
 import './style.css'
 
 interface Settings {
   port: number
   history: boolean
-  apiPath: string
-  apiTarget: string
+  proxyBase?: string
+  proxyRules: ProxyRule[]
+  fallbackTarget: string | null
   snippet: string
 }
 
@@ -632,9 +634,24 @@ function hostDialog(site: Site) {
   input.select()
 }
 
+function proxyRuleFields(rule: PathMapping) {
+  return `<div class="proxy-rule form-stack" data-proxy-rule>
+    <div class="proxy-rule-path">
+      <label>前端路径<input name="proxySource" value="${escapeHtml(rule.source)}" placeholder="/api/" spellcheck="false" required></label>
+      <span class="proxy-arrow" aria-hidden="true">→</span>
+      <label>后端路径<input name="proxyDestination" value="${escapeHtml(rule.destination)}" placeholder="留空保留原路径" spellcheck="false"></label>
+    </div>
+    <div class="proxy-rule-actions">
+      <button type="button" class="proxy-link" data-toggle-upstream aria-expanded="${Boolean(rule.override)}">单独指定后端</button>
+      <button type="button" class="proxy-link" data-remove-rule aria-label="移除此代理规则">移除</button>
+    </div>
+    <label ${rule.override ? '' : 'hidden'}>此规则的后端地址<input name="proxyOverride" value="${escapeHtml(rule.override)}" placeholder="留空使用上方的后端地址" spellcheck="false"></label>
+  </div>`
+}
+
 function settingsDialog(site: Site) {
   const original = site.settings
-  const originalText = JSON.stringify(original)
+  const proxy = showProxySettings(original)
   showDialog('drawer', `${dialogHeader(`${site.name} · 配置`)}
     <div class="tabs" role="tablist" aria-label="配置视图">
       <button type="button" role="tab" id="common-tab" aria-selected="true" aria-controls="common-panel" data-tab data-auto-focus>常用设置</button>
@@ -645,11 +662,25 @@ function settingsDialog(site: Site) {
         <div class="form-stack" role="tabpanel" id="common-panel" aria-labelledby="common-tab">
           <label class="field-label">本地端口<input type="number" name="port" min="1024" max="65535" required value="${original.port}"><code class="address-preview" data-address>${address(site, original.port)}</code></label>
           <label class="check-field"><span><strong>History 路由回退</strong><small>直接访问或刷新前端子页面时回退到 index.html。</small></span><input name="history" type="checkbox" ${original.history ? 'checked' : ''}></label>
-          <div class="form-stack proxy-fields">
-            <label>API 路径<input name="apiPath" value="${escapeHtml(original.apiPath)}" placeholder="/api/"></label>
-            <label>API 转发地址<input name="apiTarget" value="${escapeHtml(original.apiTarget)}" spellcheck="false" placeholder="http://127.0.0.1:3000"></label>
-            <p class="hint">API 路径留空时使用 /api/。转发地址留空时关闭代理。转发地址带路径或以 / 结尾时，会替换匹配的前缀。</p>
-          </div>
+          <section class="form-stack proxy-fields" aria-label="代理配置">
+            <label>后端地址<input name="proxyBase" value="${escapeHtml(proxy.primary)}" aria-describedby="proxy-hint" placeholder="http://127.0.0.1:3000" spellcheck="false"></label>
+            <p class="hint" id="proxy-hint"></p>
+            <details class="proxy-details" data-rule-section ${proxy.mappings.length ? 'open' : ''}>
+              <summary>路径规则<span data-rule-count></span></summary>
+              <div class="form-stack proxy-details-body">
+                <p class="hint">例如前端路径填 /api/，后端路径填 /，请求 /api/users 就会转发到 /users。</p>
+                <div class="form-stack" data-proxy-rules>${proxy.mappings.map(proxyRuleFields).join('')}</div>
+                <button type="button" class="button secondary" data-add-rule><span aria-hidden="true">+</span> 添加规则</button>
+                <div class="form-stack proxy-fallback" data-fallback-controls>
+                  <label class="check-field"><span><strong>未匹配的请求也转发</strong><small>静态文件和 History 页面优先，其余请求按原路径转发。</small></span><input name="fallbackEnabled" type="checkbox" ${proxy.fallback ? 'checked' : ''}></label>
+                  <details class="proxy-address-override" data-fallback-address ${proxy.fallbackOverride ? 'open' : ''}>
+                    <summary>为未匹配请求单独指定后端</summary>
+                    <label>后端地址<input name="fallbackOverride" value="${escapeHtml(proxy.fallbackOverride)}" placeholder="留空使用上方的后端地址" spellcheck="false"></label>
+                  </details>
+                </div>
+              </div>
+            </details>
+          </section>
         </div>
         <div class="form-stack" role="tabpanel" id="raw-panel" aria-labelledby="raw-tab" hidden>
           <label>自定义片段<textarea name="snippet" rows="6" maxlength="8192" spellcheck="false" placeholder='add_header X-Preview "local";'>${escapeHtml(original.snippet)}</textarea></label>
@@ -667,18 +698,40 @@ function settingsDialog(site: Site) {
   const tabs = Array.from(dialog.querySelectorAll<HTMLButtonElement>('[data-tab]'))
   const preview = dialog.querySelector<HTMLPreElement>('[data-preview]')!
   const snippet = form.elements.namedItem('snippet') as HTMLTextAreaElement
+  const rules = form.querySelector<HTMLElement>('[data-proxy-rules]')!
+  const addRule = form.querySelector<HTMLButtonElement>('[data-add-rule]')!
+  const rulesSection = form.querySelector<HTMLDetailsElement>('[data-rule-section]')!
+  const ruleCount = form.querySelector<HTMLElement>('[data-rule-count]')!
+  const proxyHint = form.querySelector<HTMLElement>('#proxy-hint')!
+  const fallbackControls = form.querySelector<HTMLElement>('[data-fallback-controls]')!
+  const fallbackAddress = form.querySelector<HTMLDetailsElement>('[data-fallback-address]')!
+  const primary = form.elements.namedItem('proxyBase') as HTMLInputElement
+  const fallbackEnabled = form.elements.namedItem('fallbackEnabled') as HTMLInputElement
+  const fallbackOverride = form.elements.namedItem('fallbackOverride') as HTMLInputElement
   let timer: ReturnType<typeof setTimeout> | undefined
   let revision = 0
   const settings = (): Settings => {
     const fields = new FormData(form)
+    const destinations = fields.getAll('proxyDestination')
+    const overrides = fields.getAll('proxyOverride')
     return {
       port: Number(fields.get('port')),
       history: fields.has('history'),
-      apiPath: String(fields.get('apiPath')),
-      apiTarget: String(fields.get('apiTarget')),
+      ...applyProxySettings(original, {
+        primary: primary.value,
+        mappings: fields.getAll('proxySource').map((source, index) => ({
+          source: String(source),
+          destination: String(destinations[index]),
+          override: String(overrides[index]),
+        })),
+        fallback: fallbackEnabled.checked,
+        fallbackOverride: fallbackOverride.value,
+      }),
       snippet: String(fields.get('snippet')),
     }
   }
+  const draftText = () => JSON.stringify(Array.from(new FormData(form)))
+  const originalText = draftText()
 
   const refreshPreview = () => {
     clearTimeout(timer)
@@ -731,7 +784,7 @@ function settingsDialog(site: Site) {
   requestClose = () => {
     if (busy) return
     if (!discard.hidden) return continueEditing()
-    if (JSON.stringify(settings()) === originalText) return dialog.close()
+    if (draftText() === originalText) return dialog.close()
     discard.hidden = false
     form.inert = true
     tabs.forEach(tab => { tab.inert = true })
@@ -741,19 +794,65 @@ function settingsDialog(site: Site) {
   dialog.querySelector('[data-discard]')?.addEventListener('click', () => dialog.close())
   dialog.querySelector('[data-cancel]')?.addEventListener('click', () => requestClose())
 
-  form.addEventListener('input', () => {
-    const port = settings().port
+  const updateProxyFields = () => {
+    const count = rules.childElementCount
+    ruleCount.textContent = count ? `${count} 条` : '选填'
+    primary.required = count > 0
+    fallbackControls.hidden = count === 0
+    fallbackAddress.hidden = !fallbackEnabled.checked
+    proxyHint.textContent = count
+      ? '规则默认共用这个后端地址。'
+      : '只填地址时，静态文件未命中的请求按原路径转发。留空可预览静态页面。'
+  }
+  updateProxyFields()
+  const draftChanged = () => {
+    const port = Number((form.elements.namedItem('port') as HTMLInputElement).value)
     form.querySelector('[data-address]')!.textContent = port >= 1024 && port <= 65535 ? address(site, port) : '—'
+    updateProxyFields()
     dialogError('')
     if (tabs[1].getAttribute('aria-selected') === 'true') refreshPreview()
+  }
+  form.addEventListener('input', draftChanged)
+  addRule.addEventListener('click', () => {
+    rules.insertAdjacentHTML('beforeend', proxyRuleFields({ source: '', destination: '', override: '' }))
+    rules.lastElementChild?.querySelector('input')?.focus()
+    draftChanged()
+  })
+  rules.addEventListener('click', event => {
+    if (!(event.target instanceof Element)) return
+    const button = event.target.closest<HTMLButtonElement>('button')
+    const rule = button?.closest('[data-proxy-rule]')
+    if (!rule) return
+    if (button?.hasAttribute('data-toggle-upstream')) {
+      const field = rule.querySelector<HTMLInputElement>('input[name="proxyOverride"]')!
+      const label = field.closest('label')!
+      label.hidden = !label.hidden
+      button.setAttribute('aria-expanded', String(!label.hidden))
+      if (!label.hidden) field.focus()
+      return
+    }
+    const adjacent = rule.nextElementSibling ?? rule.previousElementSibling
+    rule.remove()
+    const focusTarget = adjacent?.querySelector('input') ?? addRule
+    focusTarget.focus()
+    draftChanged()
   })
   form.addEventListener('submit', async event => {
     event.preventDefault()
     if (busy || trayBusy) return
-    const draft = settings()
     if (!form.checkValidity()) {
       selectTab(tabs[0])
+      if (rules.querySelector(':invalid')) rulesSection.open = true
       form.reportValidity()
+      return
+    }
+    let draft: Settings
+    try {
+      draft = settings()
+    } catch (error) {
+      selectTab(tabs[0])
+      dialogError(errorText(error))
+      form.querySelector('[data-error]')?.scrollIntoView({ block: 'nearest' })
       return
     }
     busy = 'settings'
@@ -858,7 +957,7 @@ list.addEventListener('click', async event => {
 })
 
 document.addEventListener('click', event => {
-  document.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(menu => {
+  list.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(menu => {
     if (!menu.contains(event.target as Node)) menu.open = false
   })
 })

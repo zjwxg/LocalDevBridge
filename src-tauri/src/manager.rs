@@ -138,8 +138,9 @@ impl Manager {
             settings: Settings {
                 port,
                 history: false,
-                api_path: config::DEFAULT_API_PATH.into(),
-                api_target: String::new(),
+                proxy_base: None,
+                proxy_rules: Vec::new(),
+                fallback_target: None,
                 snippet: String::new(),
             },
         };
@@ -208,9 +209,7 @@ impl Manager {
         if settings.port != site.settings.port && !port_free(settings.port) {
             return Err(format!("本地端口 {} 已被占用。", settings.port));
         }
-        if !settings.api_target.trim().is_empty() {
-            settings.api_path = config::normalize_api_path(&settings.api_path)?;
-        }
+        settings.normalize_proxies()?;
         site.settings = settings;
         self.server.validate_site(site)?;
         self.commit(next, Some(id))
