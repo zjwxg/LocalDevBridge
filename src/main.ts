@@ -626,6 +626,7 @@ function hostDialog(site: Site) {
       dialog.querySelector<HTMLElement>('.processing')!.hidden = true
     } finally {
       busy = ''
+      render()
     }
   })
   input.select()
