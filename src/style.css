@@ -123,6 +123,7 @@ main { max-width: 1096px; margin: auto; padding: 27px 28px 40px; }
 .site-title, .site-address, .site-actions { display: flex; align-items: center; gap: 9px; }
 .site-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 650; }
 .site-address { gap: 7px; }
+.site-address-label { flex: none; color: var(--muted); font-size: 12px; }
 .site-address code { overflow-wrap: anywhere; font-size: 12px; color: #525b56; }
 .copy {
   background: none;

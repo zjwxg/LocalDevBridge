@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod lan;
 mod manager;
 mod platform;
 mod server;
@@ -9,7 +10,7 @@ mod storage;
 use config::{AppResult, Settings};
 use manager::{Manager, Snapshot};
 use serde::Serialize;
-use std::{path::{Path, PathBuf}, sync::Mutex};
+use std::{path::{Path, PathBuf}, sync::Mutex, thread, time::Duration};
 use tauri::{
     menu::{MenuBuilder, MenuItem, PredefinedMenuItem},
     path::BaseDirectory,
@@ -23,6 +24,7 @@ struct Backend(Mutex<AppResult<Manager>>);
 const REFRESH: &str = "localwebserver-refresh";
 const TRAY_ERROR: &str = "localwebserver-error";
 const TRAY_BUSY: &str = "localwebserver-busy";
+const LAN_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
 async fn work<T: Send + 'static>(
     app: AppHandle,
@@ -166,6 +168,20 @@ fn show(app: &AppHandle) {
     }
 }
 
+fn watch_network(app: AppHandle) {
+    thread::spawn(move || loop {
+        thread::sleep(LAN_REFRESH_INTERVAL);
+        let network = lan::detect();
+        let state = app.state::<Backend>();
+        let changed = state.0.try_lock().is_ok_and(|mut backend| {
+            backend.as_mut().is_ok_and(|manager| manager.refresh_lan(network))
+        });
+        if changed {
+            let _ = app.emit(REFRESH, ());
+        }
+    });
+}
+
 fn tray_action(app: &AppHandle, action: &str) {
     match action {
         "show" => show(app),
@@ -231,6 +247,7 @@ fn main() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+            watch_network(app.handle().clone());
             show(app.handle());
             Ok(())
         })

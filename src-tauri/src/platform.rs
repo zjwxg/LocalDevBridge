@@ -1,4 +1,4 @@
-use std::{io, path::Path, process::Command};
+use std::{io, net::SocketAddrV4, path::Path, process::Command};
 
 pub const NGINX: &str = if cfg!(windows) { "nginx.exe" } else { "nginx" };
 
@@ -147,7 +147,7 @@ mod windows {
             Ok(())
         }
 
-        pub fn owns_listener(&self, port: u16) -> io::Result<bool> {
+        pub fn owns_listener(&self, address: SocketAddrV4) -> io::Result<bool> {
             let job = self.job.as_ref().ok_or_else(|| io::Error::other("Nginx 进程组已关闭。"))?;
             let mut contents = [0_usize; 40];
             if unsafe {
@@ -178,7 +178,9 @@ mod windows {
             }
             let rows = unsafe { std::slice::from_raw_parts(words[1..].as_ptr().cast::<MIB_TCPROW_OWNER_PID>(), count) };
             Ok(rows.iter().any(|row| {
-                u16::from_be(row.dwLocalPort as u16) == port && pids.contains(&(row.dwOwningPid as usize))
+                u16::from_be(row.dwLocalPort as u16) == address.port()
+                    && row.dwLocalAddr.to_ne_bytes() == address.ip().octets()
+                    && pids.contains(&(row.dwOwningPid as usize))
             }))
         }
     }
@@ -236,8 +238,13 @@ mod unix {
             Ok(())
         }
 
-        pub fn owns_listener(&self, port: u16) -> io::Result<bool> {
-            Ok(!crate::server::port_free(port))
+        pub fn owns_listener(&self, address: SocketAddrV4) -> io::Result<bool> {
+            if std::net::TcpListener::bind((*address.ip(), 0))
+                .is_err_and(|error| error.kind() == io::ErrorKind::AddrNotAvailable)
+            {
+                return Ok(false);
+            }
+            Ok(!crate::server::address_free(address))
         }
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "local-dev-bridge"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2021"
 
 [build-dependencies]
@@ -23,6 +23,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
   "Win32_Networking_WinSock",
   "Win32_Security",
   "Win32_System_JobObjects",

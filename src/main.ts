@@ -10,6 +10,7 @@ import './style.css'
 
 interface Settings {
   port: number
+  lanEnabled: boolean
   history: boolean
   proxyBase?: string
   proxyRules: ProxyRule[]
@@ -30,6 +31,7 @@ interface Snapshot {
   sites: Site[]
   missing: string[]
   accessible: string[]
+  lanIp: string | null
 }
 
 interface Folder {
@@ -319,17 +321,24 @@ function render() {
   const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.focus : undefined
 
   if (data?.sites.length) {
+    const { lanIp } = data
     list.innerHTML = `<ul class="site-list">${data.sites.map(site => {
       const missing = data!.missing.includes(site.id)
       const accessible = data!.accessible.includes(site.id)
       const status = missing ? '产物缺失' : accessible ? '可访问' : site.enabled ? running ? '待应用' : '等待 Nginx 启动' : '已停用'
       const mode = accessible ? 'online' : missing || site.enabled ? 'waiting' : 'offline'
       const disabled = busy || trayBusy ? 'disabled' : ''
+      const localUrl = escapeHtml(address(site))
+      const lanUrl = accessible && site.settings.lanEnabled && lanIp
+        ? escapeHtml(`http://${lanIp}:${site.settings.port}/`)
+        : ''
       return `
         <li class="site" data-id="${site.id}">
           <div class="site-info">
             <div class="site-title"><strong>${escapeHtml(site.name)}</strong><span class="status ${mode}"><i></i>${status}</span></div>
-            <div class="site-address"><code>${address(site)}</code><button class="copy" data-action="copy" data-focus="${site.id}-copy" aria-label="复制访问地址">复制</button></div>
+            <div class="site-address"><code>${localUrl}</code><button class="copy" data-action="copy" data-focus="${site.id}-copy" value="${localUrl}" aria-label="复制本地访问地址">复制</button></div>
+            ${lanUrl ? `<div class="site-address"><span class="site-address-label">局域网</span><code>${lanUrl}</code><button class="copy" data-action="copy" data-focus="${site.id}-copy-lan" value="${lanUrl}" aria-label="复制局域网访问地址">复制</button></div>` : ''}
+            ${accessible && site.settings.lanEnabled && !lanIp ? '<div class="site-address-label">局域网入口暂不可用</div>' : ''}
           </div>
           <div class="site-actions">
             ${accessible ? `<button class="button open-site" data-action="open" data-focus="${site.id}-open" ${disabled}>打开 <span aria-hidden="true">↗</span></button>` : ''}
@@ -357,7 +366,13 @@ function render() {
   } else if (dataError) {
     list.innerHTML = `<div class="empty"><h2>暂时无法打开站点列表</h2><p>${escapeHtml(dataError)}</p><button class="button secondary" data-action="refresh">重试</button></div>`
   }
-  if (focused) list.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`)?.focus()
+  if (focused) {
+    const control = list.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`)
+    if (control) control.focus()
+    else if (focused.endsWith('-copy-lan')) {
+      list.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused.replace(/-lan$/, ''))}"]`)?.focus()
+    }
+  }
 }
 
 function notice(message: string, failure = false) {
@@ -661,6 +676,10 @@ function settingsDialog(site: Site) {
       <div class="dialog-body">
         <div class="form-stack" role="tabpanel" id="common-panel" aria-labelledby="common-tab">
           <label class="field-label">本地端口<input type="number" name="port" min="1024" max="65535" required value="${original.port}"><code class="address-preview" data-address>${address(site, original.port)}</code></label>
+          <label class="check-field">
+            <span><strong id="lan-label">允许局域网访问</strong><small id="lan-hint">设备需连接同一局域网，本机防火墙需放行站点端口。</small></span>
+            <input name="lanEnabled" type="checkbox" aria-labelledby="lan-label" aria-describedby="lan-hint" ${original.lanEnabled ? 'checked' : ''}>
+          </label>
           <label class="check-field"><span><strong>History 路由回退</strong><small>直接访问或刷新前端子页面时回退到 index.html。</small></span><input name="history" type="checkbox" ${original.history ? 'checked' : ''}></label>
           <section class="form-stack proxy-fields" aria-label="代理配置">
             <label>后端地址<input name="proxyBase" value="${escapeHtml(proxy.primary)}" aria-describedby="proxy-hint" placeholder="http://127.0.0.1:3000" spellcheck="false"></label>
@@ -716,6 +735,7 @@ function settingsDialog(site: Site) {
     const overrides = fields.getAll('proxyOverride')
     return {
       port: Number(fields.get('port')),
+      lanEnabled: fields.has('lanEnabled'),
       history: fields.has('history'),
       ...applyProxySettings(original, {
         primary: primary.value,
@@ -888,8 +908,7 @@ function settingsDialog(site: Site) {
   form.noValidate = true
 }
 
-async function copyAddress(site: Site) {
-  const value = address(site)
+async function copyAddress(value: string) {
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(value)
@@ -923,7 +942,7 @@ list.addEventListener('click', async event => {
   if (action === 'choose') return void pickFolder()
   if (action === 'refresh') return void refresh()
   if (!site) return
-  if (action === 'copy') return void copyAddress(site)
+  if (action === 'copy') return void copyAddress(target.value)
   if (busy || trayBusy) return
   if (action === 'settings') return settingsDialog(site)
   if (action === 'host') return hostDialog(site)

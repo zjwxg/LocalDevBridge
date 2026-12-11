@@ -7,7 +7,7 @@ LocalDevBridge lets backend developers test their APIs through the frontend in a
 - **Frontend development** continues on the existing development server, such as Vite, with hot reload.
 - **Backend integration testing** uses the imported build. To test frontend changes, rebuild the frontend and select **更新 dist** (Update dist) in the site menu.
 
-`v0.1.6` provides installers for **Windows x64**, **macOS Apple Silicon (arm64)**, and **Linux x64**. It supports multiple proxy rules per site. See the [release notes](.github/release-notes/v0.1.6.md).
+`v0.1.7` provides installers for **Windows x64**, **macOS Apple Silicon (arm64)**, and **Linux x64**. It automatically generates LAN URLs for sites that enable sharing. See the [release notes](.github/release-notes/v0.1.7.md).
 
 | Platform | Recommended asset | Other assets |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ The app's controls are labeled in Chinese. The steps below include the labels as
 1. Download the installer for your platform from [GitHub Releases](https://github.com/zjwxg/LocalDevBridge/releases) and install it. The installer includes Nginx. You can also [build from source](#build-from-source).
 2. Select **导入 dist** (Import dist) or drag the build folder into the window, then name the site. The folder must contain `index.html` at its root.
 3. Start the backend. Open **配置 → 常用设置** (Settings → General), enter the backend URL, and expand **路径规则** (Path rules) if needed. Select **保存并应用** (Save and apply). See [API Proxy](#api-proxy) for examples.
-4. Select **启动 Nginx** (Start Nginx), then open the URL on the site card and test the API by using the page in your browser. Each site has its own `.localhost` URL, accessible only from the computer running LocalDevBridge.
+4. Select **启动 Nginx** (Start Nginx) and open the local URL on the site card. To share the site with a teammate, copy the LAN URL from the card. See [LAN access](#lan-access).
 5. When you receive a new build, select **更新 dist** (Update dist) in the site menu. This replaces the managed copy and keeps the site URL and settings.
 
 Use **修改域名** (Change host) in the site menu to replace `site-<random>` in `http://site-<random>.localhost:<port>/` with a memorable name, such as `http://crm.localhost:18081/`. Enter only the part before `.localhost`; letters, digits, and hyphens are allowed, and the name must be unique across sites. The port stays unchanged and the old address stops working.
@@ -39,6 +39,12 @@ Open **配置** (Settings) from a site's menu to set its local port, History fal
 
 - Enable **History 路由回退** (History fallback) for single-page apps that use history-based routing. Requests for client-side routes fall back to `index.html` when you open or refresh them directly.
 - **自定义片段** (Custom directives) supports `gzip`, `expires`, `client_max_body_size`, and a subset of `add_header` directives, such as `add_header X-Preview "local";`.
+
+### LAN access
+
+Newly imported sites have **允许局域网访问** (Allow LAN access) enabled by default. For a site imported before the upgrade, enable it under **配置 → 常用设置** (Settings → General). LocalDevBridge selects an available Ethernet or Wi-Fi IPv4 address and displays a URL such as `http://192.168.1.20:18081/` on the site card. The site is also available through its `.localhost` URL. If the adapter's address changes, the app refreshes the Nginx listener and the card's URL.
+
+Devices on the same subnet can access the site and its configured API and WebSocket routes. Share sites on trusted networks. If a device cannot connect, check that it is on the same subnet and that the host firewall allows the site's TCP port from that subnet. Turn off **允许局域网访问** (Allow LAN access) to restrict the site to the host computer.
 
 ### API Proxy
 
@@ -66,6 +72,7 @@ With path rules, you can enable **未匹配的请求也转发** (Also forward un
 | --- | --- |
 | Import reports a missing entry point | Select the folder that directly contains `index.html`. Build folders named `build` or `out` also work. |
 | The home page loads, but refreshing a client-side route returns 404 | Check whether History fallback is enabled. If JavaScript or CSS requests return 404, check the asset base path used in the frontend build. |
+| A LAN page loads but an API GET returns 403 | Make the same-origin request from the site page. Proxying plain HTTP LAN requests can require a same-origin `Referer`. Check the page or custom directives for `Referrer-Policy: no-referrer`. |
 | The page loads, but API requests return 502 | Check that the upstream service is reachable and the port is correct. If the upstream uses a hostname, resave the site settings after changing VPN or DNS settings to refresh name resolution. |
 | Nginx reports that a port is in use | Choose a free port in the site settings, then use the updated URL on the site card. |
 

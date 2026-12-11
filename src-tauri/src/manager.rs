@@ -1,6 +1,6 @@
 use crate::{
     config::{self, AppResult, Registry, Settings, Site},
-    platform,
+    lan, platform,
     server::{atomic_write, display, port_free, Server},
 };
 use serde::Serialize;
@@ -8,6 +8,7 @@ use std::{
     collections::HashSet,
     fs,
     io::ErrorKind,
+    net::Ipv4Addr,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -16,6 +17,7 @@ use uuid::Uuid;
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     running: bool,
+    lan_ip: Option<Ipv4Addr>,
     sites: Vec<Site>,
     missing: Vec<Uuid>,
     accessible: Vec<Uuid>,
@@ -54,6 +56,7 @@ impl Manager {
         let running = self.server.running();
         Snapshot {
             running,
+            lan_ip: self.server.lan().map(|network| network.ip),
             sites: self.registry.sites.clone(),
             missing: self.registry.sites.iter().filter(|site| !self.has_index(site)).map(|site| site.id).collect(),
             accessible: self.registry.sites.iter().filter(|site| {
@@ -67,8 +70,17 @@ impl Manager {
     }
 
     pub fn start(&mut self) -> AppResult<Snapshot> {
-        self.server.start(&self.available(&self.registry))?;
+        self.server.start(&self.available(&self.registry), lan::detect())?;
         Ok(self.snapshot())
+    }
+
+    pub fn refresh_lan(&mut self, network: Option<lan::Network>) -> bool {
+        if !self.server.running() || self.server.lan() == network {
+            return false;
+        }
+        let previous = self.server.lan();
+        self.server.refresh_lan(&self.available(&self.registry), network);
+        !self.server.running() || self.server.lan() != previous
     }
 
     pub fn stop(&mut self) -> AppResult<Snapshot> {
@@ -138,6 +150,7 @@ impl Manager {
             settings: Settings {
                 port,
                 history: false,
+                lan_enabled: true,
                 proxy_base: None,
                 proxy_rules: Vec::new(),
                 fallback_target: None,
@@ -200,7 +213,7 @@ impl Manager {
     pub fn preview(&self, id: Uuid, settings: Settings) -> AppResult<String> {
         let mut site = find(&self.registry, id)?.clone();
         site.settings = settings;
-        config::preview(&site, &self.server.probe_path, "<当前版本标识>")
+        config::preview(&site, &self.server.probe_path, "<当前版本标识>", lan::detect())
     }
 
     pub fn save(&mut self, id: Uuid, mut settings: Settings) -> AppResult<Snapshot> {

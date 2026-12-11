@@ -1,8 +1,9 @@
+use crate::lan::Network;
 use serde::{Deserialize, Serialize};
 use std::{
     fmt::Write,
     collections::{HashMap, HashSet},
-    net::{SocketAddr, ToSocketAddrs},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs},
     sync::mpsc,
     thread,
     time::Duration,
@@ -16,6 +17,7 @@ pub type AppResult<T> = Result<T, String>;
 pub struct Settings {
     pub port: u16,
     pub history: bool,
+    pub lan_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proxy_base: Option<String>,
     pub proxy_rules: Vec<ProxyRule>,
@@ -36,6 +38,8 @@ pub struct ProxyRule {
 struct StoredSettings {
     port: u16,
     history: bool,
+    #[serde(default)]
+    lan_enabled: bool,
     proxy_base: Option<String>,
     proxy_rules: Option<Vec<ProxyRule>>,
     fallback_target: Option<String>,
@@ -67,6 +71,7 @@ impl From<StoredSettings> for Settings {
         Self {
             port: stored.port,
             history: stored.history,
+            lan_enabled: stored.lan_enabled,
             proxy_base: stored.proxy_base,
             proxy_rules,
             fallback_target: stored.fallback_target,
@@ -179,6 +184,7 @@ mod tests {
             settings: Settings {
                 port: 18081,
                 history: false,
+                lan_enabled: false,
                 proxy_base: None,
                 proxy_rules: Vec::new(),
                 fallback_target: None,
@@ -201,7 +207,7 @@ mod tests {
     fn renders_custom_host_and_falls_back_to_default() {
         let custom = site("crm");
         assert_eq!(site_host(&custom), "crm.localhost");
-        let config = render_site(&custom, "/__probe", "token", None).unwrap();
+        let config = preview(&custom, "/__probe", "token", None).unwrap();
         assert!(config.contains("server_name crm.localhost;"));
         let legacy = site("");
         assert_eq!(site_host(&legacy), "site-00000000000000000000000000000000.localhost");
@@ -232,7 +238,7 @@ mod tests {
             let rule = &site.settings.proxy_rules[0];
             assert_eq!(rule.path, "/api/");
             assert_eq!(rule.strip_prefix, strip_prefix);
-            let config = preview(&site, "/__probe", "token").unwrap();
+            let config = preview(&site, "/__probe", "token", None).unwrap();
             assert!(config.contains("location ^~ /api/ {"));
             assert!(config.contains("proxy_pass http://127.0.0.1:6601;"));
             if strip_prefix {
@@ -264,7 +270,7 @@ mod tests {
         ];
         site.settings.fallback_target = Some("http://localhost:6603".into());
         site.settings.history = true;
-        let config = preview(&site, "/__probe", "token").unwrap();
+        let config = preview(&site, "/__probe", "token", None).unwrap();
         assert!(config.contains("location ^~ /service/v1.2/ {"));
         assert!(config.contains(r#"rewrite "^/service/v1\.2/(.*)$" "/backend/$1" break;"#));
         assert!(config.contains("proxy_pass http://127.0.0.1:6601;"));
@@ -279,7 +285,7 @@ mod tests {
 
         site.settings.proxy_rules.clear();
         site.settings.history = false;
-        let config = preview(&site, "/__probe", "token").unwrap();
+        let config = preview(&site, "/__probe", "token", None).unwrap();
         assert!(!config.contains("/api/"));
         assert!(!config.contains("rewrite "));
         assert!(config.contains("set $localwebserver_origin_allowed 0;"));
@@ -290,13 +296,13 @@ mod tests {
         let mut site = site("crm");
         let rule = ProxyRule { path: "api".into(), target: "http://localhost:6601".into(), strip_prefix: false };
         site.settings.proxy_rules = vec![rule.clone(), ProxyRule { path: "/api/".into(), ..rule }];
-        let error = preview(&site, "/__probe", "token").unwrap_err();
+        let error = preview(&site, "/__probe", "token", None).unwrap_err();
         assert!(error.contains("代理规则 2"));
         assert!(error.contains("已存在"));
         site.settings.proxy_rules.clear();
         for target in ["", "http://localhost:6601/backend/"] {
             site.settings.fallback_target = Some(target.into());
-            assert!(preview(&site, "/__probe", "token").unwrap_err().contains("静态未命中转发"));
+            assert!(preview(&site, "/__probe", "token", None).unwrap_err().contains("静态未命中转发"));
         }
     }
 
@@ -316,11 +322,40 @@ mod tests {
             ((id, "video.test".into(), 6601), None),
         ]);
         let registry = Registry { sites: vec![site] };
-        let (config, _, next) = render(&registry, "/__probe", Uuid::nil(), None, &previous, None).unwrap();
+        let (config, _, next) = render(&registry, "/__probe", Uuid::nil(), None, &previous, None, None).unwrap();
         assert_eq!(config.matches("proxy_pass http://127.0.0.2:6601;").count(), 2);
         assert!(config.contains("proxy_pass http://127.0.0.3:6602;"));
         assert_eq!(config.matches("return 502").count(), 1);
         assert_eq!(next, previous);
+    }
+
+    #[test]
+    fn renders_lan_only_for_enabled_sharing_and_preserves_local_authority() {
+        let mut sharing = site("sharing");
+        sharing.settings.lan_enabled = true;
+        sharing.settings.proxy_rules.push(ProxyRule {
+            path: "/api/".into(),
+            target: "http://127.0.0.1:6601".into(),
+            strip_prefix: false,
+        });
+        let mut local = site("local");
+        local.settings.port = 18082;
+        let registry = Registry { sites: vec![sharing, local] };
+        let network = Network::new(Ipv4Addr::new(192, 168, 2, 116), 25).unwrap();
+        let (text, checks, _) = render(
+            &registry, "/__probe", Uuid::nil(), Some(18401), &Upstreams::new(), None, Some(network),
+        ).unwrap();
+        assert!(text.contains("192.168.2.0/25 1;"));
+        assert!(text.contains("listen 127.0.0.1:18081;"));
+        assert!(text.contains("listen 192.168.2.116:18081;"));
+        assert!(!text.contains("listen 192.168.2.116:18082;"));
+        assert!(!text.contains("listen 192.168.2.116:18401;"));
+        assert!(text.contains("if ($http_host != \"192.168.2.116:18081\") { return 421; }"));
+        assert!(text.contains("^ http://192[.]168[.]2[.]116:18081/"));
+        assert!(text.contains("if ($http_origin = \"http://192.168.2.116:18081\")"));
+        assert_eq!(checks.len(), 4);
+        let legacy: Settings = serde_json::from_str(r#"{"port":18081,"history":false,"snippet":""}"#).unwrap();
+        assert!(!legacy.lan_enabled);
     }
 }
 
@@ -330,7 +365,7 @@ pub struct Registry {
 }
 
 pub struct Route {
-    pub port: u16,
+    pub address: SocketAddrV4,
     pub host: String,
     pub token: String,
 }
@@ -354,31 +389,51 @@ impl Resolution<'_> {
     }
 }
 
-pub fn preview(site: &Site, probe_path: &str, signature: &str) -> AppResult<String> {
-    render_site(site, probe_path, signature, None)
+pub fn preview(site: &Site, probe_path: &str, signature: &str, lan: Option<Network>) -> AppResult<String> {
+    let mut text = render_site(site, probe_path, signature, None, None)?;
+    if let Some(network) = lan.filter(|_| site.settings.lan_enabled) {
+        text.push('\n');
+        text.push_str(&render_site(site, probe_path, signature, Some(network), None)?);
+    }
+    Ok(text)
 }
 
-fn render_site(site: &Site, probe_path: &str, signature: &str, mut resolution: Option<Resolution<'_>>) -> AppResult<String> {
+fn render_site(
+    site: &Site,
+    probe_path: &str,
+    signature: &str,
+    lan: Option<Network>,
+    mut resolution: Option<&mut Resolution<'_>>,
+) -> AppResult<String> {
     let mut settings = site.settings.clone();
     if settings.port < 1024 {
         return Err("端口必须在 1024 到 65535 之间。".into());
     }
     settings.normalize_proxies()?;
     let extra = snippet(&settings.snippet)?;
-    let host = site_host(site);
+    let host = lan.map_or_else(|| site_host(site), |network| network.ip.to_string());
+    let listen = lan.map_or(Ipv4Addr::LOCALHOST, |network| network.ip);
     let port = settings.port;
     let mut conf = format!(
-        "server {{\n    listen 127.0.0.1:{port};\n    server_name {host};\n    if ($http_host != \"{host}:{port}\") {{ return 421; }}\n    root sites/{}/{};\n    index index.html;\n\n",
+        "server {{\n    listen {listen}:{port};\n    server_name {host};\n    if ($http_host != \"{host}:{port}\") {{ return 421; }}\n    root sites/{}/{};\n    index index.html;\n\n",
         site.id, site.version
     );
+    if lan.is_some() {
+        conf.push_str("    if ($localdevbridge_lan_peer = 0) { return 403; }\n");
+    }
     let origin = format!("http://{host}:{port}");
     if !settings.proxy_rules.is_empty() || settings.fallback_target.is_some() {
-        writeln!(conf, "    set $localwebserver_origin_allowed 0;\n    if ($http_sec_fetch_site = same-origin) {{ set $localwebserver_origin_allowed 1; }}\n    if ($http_origin = \"{origin}\") {{ set $localwebserver_origin_allowed 1; }}\n    if ($http_sec_fetch_site ~ ^(same-site|cross-site)$) {{ set $localwebserver_origin_allowed 0; }}\n").unwrap();
+        writeln!(conf, "    set $localwebserver_origin_allowed 0;\n    if ($http_sec_fetch_site = same-origin) {{ set $localwebserver_origin_allowed 1; }}\n    if ($http_origin = \"{origin}\") {{ set $localwebserver_origin_allowed 1; }}").unwrap();
+        if lan.is_some() {
+            let referrer = origin.replace('.', "[.]");
+            writeln!(conf, "    set $localdevbridge_lan_source \"$http_origin $http_referer\";\n    if ($localdevbridge_lan_source ~ \"^ {referrer}/\") {{ set $localwebserver_origin_allowed 1; }}").unwrap();
+        }
+        conf.push_str("    if ($http_sec_fetch_site ~ ^(same-site|cross-site)$) { set $localwebserver_origin_allowed 0; }\n\n");
     }
     for rule in &settings.proxy_rules {
         writeln!(conf, "    location ^~ {} {{", rule.path).unwrap();
         let url = parse_target(&rule.target, rule.strip_prefix)?;
-        write_proxy(&mut conf, site.id, &origin, &url, rule.strip_prefix.then_some(rule.path.as_str()), resolution.as_mut());
+        write_proxy(&mut conf, site.id, &origin, &url, rule.strip_prefix.then_some(rule.path.as_str()), resolution.as_deref_mut());
         conf.push_str("    }\n\n");
     }
     let fallback = if let Some(target) = &settings.fallback_target {
@@ -387,7 +442,7 @@ fn render_site(site: &Site, probe_path: &str, signature: &str, mut resolution: O
             conf.push_str("        if ($localdevbridge_spa_navigation) { rewrite ^ /index.html last; }\n");
         }
         let url = parse_target(target, false)?;
-        write_proxy(&mut conf, site.id, &origin, &url, None, resolution.as_mut());
+        write_proxy(&mut conf, site.id, &origin, &url, None, resolution.as_deref_mut());
         conf.push_str("    }\n\n");
         if settings.history {
             conf.push_str("    location = /index.html { try_files /index.html =404; }\n\n");
@@ -537,22 +592,31 @@ pub fn render(
     control: Option<u16>,
     previous: &Upstreams,
     refresh: Option<Uuid>,
+    lan: Option<Network>,
 ) -> AppResult<(String, Vec<Route>, Upstreams)> {
     let mut content = String::from(
         "daemon off;\nworker_processes 1;\nworker_shutdown_timeout 2s;\nerror_log logs/error.log notice;\npid logs/nginx.pid;\nevents { worker_connections 256; }\nhttp {\n    include mime.types;\n    default_type application/octet-stream;\n    access_log off;\n    map $http_upgrade $localdevbridge_proxy_connection {\n        default upgrade;\n        '' close;\n    }\n    map \"$request_method:$http_sec_fetch_mode:$http_accept\" $localdevbridge_spa_navigation {\n        default 0;\n        \"~^(GET|HEAD):navigate:\" 1;\n        \"~*^(GET|HEAD)::.*text/html\" 1;\n    }\n",
     );
     let mut routes = Vec::new();
     let mut next = Upstreams::new();
+    if let Some(network) = lan {
+        writeln!(content, "    geo $localdevbridge_lan_peer {{\n        default 0;\n        {} 1;\n    }}", network.subnet()).unwrap();
+    }
     if let Some(port) = control {
         let token = revision.to_string();
         writeln!(content, "server {{ listen 127.0.0.1:{port}; location = {probe_path} {{ return 200 \"{token}\"; }} location / {{ return 404; }} }}").unwrap();
-        routes.push(Route { port, host: "127.0.0.1".into(), token });
+        routes.push(Route { address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port), host: "127.0.0.1".into(), token });
     }
     for site in registry.sites.iter().filter(|site| site.enabled) {
         let token = format!("{revision}:{}", site.id);
-        let resolution = Resolution { previous, next: &mut next, refresh: refresh == Some(site.id) };
-        content.push_str(&render_site(site, probe_path, &token, Some(resolution))?);
-        routes.push(Route { port: site.settings.port, host: site_host(site), token });
+        let port = site.settings.port;
+        let mut resolution = Resolution { previous, next: &mut next, refresh: refresh == Some(site.id) };
+        content.push_str(&render_site(site, probe_path, &token, None, Some(&mut resolution))?);
+        routes.push(Route { address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port), host: site_host(site), token: token.clone() });
+        if let Some(network) = lan.filter(|_| site.settings.lan_enabled) {
+            content.push_str(&render_site(site, probe_path, &token, Some(network), Some(&mut resolution))?);
+            routes.push(Route { address: SocketAddrV4::new(network.ip, port), host: network.ip.to_string(), token });
+        }
     }
     content.push_str("}\n");
     Ok((content, routes, next))
